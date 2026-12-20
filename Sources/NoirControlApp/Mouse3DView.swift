@@ -3,6 +3,17 @@ import SceneKit
 import AppKit
 import NoirCore
 
+private struct MainWindowVisibleKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+extension EnvironmentValues {
+    var isMainWindowVisible: Bool {
+        get { self[MainWindowVisibleKey.self] }
+        set { self[MainWindowVisibleKey.self] = newValue }
+    }
+}
+
 struct Mouse3DPanel: View {
     let store: DeviceStore
     var height: CGFloat = 280
@@ -12,9 +23,11 @@ struct Mouse3DPanel: View {
 
     @AppStorage("noir.mouseFinish") private var finishRaw: String = MouseFinish.white.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isMainWindowVisible) private var isMainWindowVisible
     @State private var cameraPreset: CameraPreset = .perspective
     @State private var presetTrigger: Int = 0
     @State private var hoveredPart: Mouse3DPart?
+    @State private var isViewVisible: Bool = true
 
     private var finish: MouseFinish {
         MouseFinish(rawValue: finishRaw) ?? .white
@@ -34,28 +47,37 @@ struct Mouse3DPanel: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !needsAnimation)) { context in
-                MouseSCNRepresentable(
-                    finish: finish,
-                    cameraPreset: cameraPreset,
-                    presetTrigger: presetTrigger,
-                    selectedPart: selectedButtonIndex.flatMap { Mouse3DPart.from(buttonIndex: $0) },
-                    hoveredPart: interactiveButtons ? hoveredPart : nil,
-                    dpiLed: store.config.dpiLed,
-                    activeStageColor: activeStageColor,
-                    reduceMotion: reduceMotion,
-                    animationTime: context.date.timeIntervalSinceReferenceDate,
-                    onHoverPart: { part in
-                        if interactiveButtons {
-                            hoveredPart = (part?.buttonIndex != nil) ? part : nil
+            if isMainWindowVisible {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !needsAnimation || !isViewVisible)) { context in
+                    MouseSCNRepresentable(
+                        finish: finish,
+                        cameraPreset: cameraPreset,
+                        presetTrigger: presetTrigger,
+                        selectedPart: selectedButtonIndex.flatMap { Mouse3DPart.from(buttonIndex: $0) },
+                        hoveredPart: interactiveButtons ? hoveredPart : nil,
+                        dpiLed: store.config.dpiLed,
+                        activeStageColor: activeStageColor,
+                        reduceMotion: reduceMotion,
+                        animationTime: context.date.timeIntervalSinceReferenceDate,
+                        onHoverPart: { part in
+                            if interactiveButtons {
+                                hoveredPart = (part?.buttonIndex != nil) ? part : nil
+                            }
+                        },
+                        onSelectPart: { part in
+                            if interactiveButtons, let btnIdx = part.buttonIndex {
+                                onSelectButton?(btnIdx)
+                            }
+                        },
+                        onVisibilityChange: { visible in
+                            if isViewVisible != visible {
+                                isViewVisible = visible
+                            }
                         }
-                    },
-                    onSelectPart: { part in
-                        if interactiveButtons, let btnIdx = part.buttonIndex {
-                            onSelectButton?(btnIdx)
-                        }
-                    }
-                )
+                    )
+                }
+            } else {
+                Color.clear
             }
 
             VStack {
@@ -165,14 +187,18 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
     let animationTime: TimeInterval
     let onHoverPart: (Mouse3DPart?) -> Void
     let onSelectPart: (Mouse3DPart) -> Void
+    let onVisibilityChange: (Bool) -> Void
 
     final class Coordinator {
         var mouseRoot: SCNNode?
         var cameraNode: SCNNode?
+        var lightingTargets: GLBSceneLoader.LightingTargets?
         var lastPresetTrigger: Int = -1
         var lastFinish: MouseFinish?
         var lastSelected: Mouse3DPart?
         var lastHovered: Mouse3DPart?
+        var lastDpiLed: DpiLedConfig?
+        var lastStageColor: NoirCore.RGBColor?
     }
 
     func makeCoordinator() -> Coordinator {
@@ -186,7 +212,6 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         scnView.antialiasingMode = .multisampling4X
         scnView.backgroundColor = .clear
         scnView.preferredFramesPerSecond = 60
-        scnView.isPlaying = !reduceMotion
 
         let scene = SCNScene()
         scnView.scene = scene
@@ -236,6 +261,8 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         if let root = GLBSceneLoader.loadMouseSceneRoot() {
             scene.rootNode.addChildNode(root)
             context.coordinator.mouseRoot = root
+            let targets = GLBSceneLoader.lightingTargets(in: root)
+            context.coordinator.lightingTargets = targets
             GLBSceneLoader.applyFinish(finish, to: root)
             GLBSceneLoader.applyHighlight(selected: selectedPart, hovered: hoveredPart, finish: finish, to: root)
             GLBSceneLoader.applyLighting(
@@ -243,26 +270,32 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
                 activeStageColor: activeStageColor,
                 finish: finish,
                 time: animationTime,
-                to: root
+                to: targets
             )
+            context.coordinator.lastDpiLed = dpiLed
+            context.coordinator.lastStageColor = activeStageColor
         }
 
         scnView.setPreset(cameraPreset, animated: false)
         scnView.setHasSelection(selectedPart != nil)
         context.coordinator.lastPresetTrigger = presetTrigger
         context.coordinator.lastFinish = finish
+        context.coordinator.lastSelected = selectedPart
+        context.coordinator.lastHovered = hoveredPart
 
         scnView.onHoverPart = onHoverPart
         scnView.onSelectPart = onSelectPart
+        scnView.onVisibilityChange = onVisibilityChange
+        scnView.updatePlaybackState()
         return scnView
     }
 
     func updateNSView(_ scnView: InteractiveSCNView, context: Context) {
         scnView.onHoverPart = onHoverPart
         scnView.onSelectPart = onSelectPart
+        scnView.onVisibilityChange = onVisibilityChange
         scnView.setIdleSpinEnabled(!reduceMotion)
         scnView.setHasSelection(selectedPart != nil)
-        scnView.isPlaying = !reduceMotion
 
         if context.coordinator.lastPresetTrigger != presetTrigger {
             scnView.setPreset(cameraPreset, animated: !reduceMotion)
@@ -271,23 +304,47 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
 
         guard let root = context.coordinator.mouseRoot else { return }
 
-        if context.coordinator.lastFinish != finish ||
+        let finishChanged = context.coordinator.lastFinish != finish
+        let highlightChanged = finishChanged ||
             context.coordinator.lastSelected != selectedPart ||
-            context.coordinator.lastHovered != hoveredPart {
+            context.coordinator.lastHovered != hoveredPart
+
+        if finishChanged {
             GLBSceneLoader.applyFinish(finish, to: root)
+        }
+        if highlightChanged {
             GLBSceneLoader.applyHighlight(selected: selectedPart, hovered: hoveredPart, finish: finish, to: root)
             context.coordinator.lastFinish = finish
             context.coordinator.lastSelected = selectedPart
             context.coordinator.lastHovered = hoveredPart
         }
 
-        GLBSceneLoader.applyLighting(
-            dpiLed: dpiLed,
-            activeStageColor: activeStageColor,
-            finish: finish,
-            time: animationTime,
-            to: root
-        )
+        let isBreathing = dpiLed.enabled && dpiLed.mode == 2
+        let lightingChanged = finishChanged ||
+            context.coordinator.lastDpiLed != dpiLed ||
+            context.coordinator.lastStageColor != activeStageColor
+
+        if isBreathing || lightingChanged, let targets = context.coordinator.lightingTargets {
+            GLBSceneLoader.applyLighting(
+                dpiLed: dpiLed,
+                activeStageColor: activeStageColor,
+                finish: finish,
+                time: animationTime,
+                to: targets
+            )
+            context.coordinator.lastDpiLed = dpiLed
+            context.coordinator.lastStageColor = activeStageColor
+            if !scnView.isPlaying {
+                scnView.needsDisplay = true
+            }
+        }
+    }
+
+    static func dismantleNSView(_ scnView: InteractiveSCNView, coordinator: Coordinator) {
+        scnView.teardown()
+        coordinator.mouseRoot = nil
+        coordinator.cameraNode = nil
+        coordinator.lightingTargets = nil
     }
 }
 
@@ -343,10 +400,16 @@ private final class OrbitState: @unchecked Sendable {
 final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
     var onHoverPart: ((Mouse3DPart?) -> Void)?
     var onSelectPart: ((Mouse3DPart) -> Void)?
+    var onVisibilityChange: ((Bool) -> Void)?
 
     private let orbit = OrbitState()
     private var downPoint: NSPoint?
     private var trackingAreaRef: NSTrackingArea?
+    private var presetAnimationEndTime: TimeInterval = 0
+    private var playbackWakeTask: Task<Void, Never>?
+    private var windowObservers: [NSObjectProtocol] = []
+    private var appObservers: [NSObjectProtocol] = []
+    private var lastReportedVisibility: Bool?
 
     convenience init() {
         self.init(frame: .zero, options: nil)
@@ -355,11 +418,139 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
     override init(frame frameRect: NSRect, options: [String: Any]? = nil) {
         super.init(frame: frameRect, options: options)
         delegate = self
+        installAppObservers()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         delegate = self
+        installAppObservers()
+    }
+
+    func teardown() {
+        playbackWakeTask?.cancel()
+        playbackWakeTask = nil
+        removeWindowObservers()
+        for token in appObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        appObservers.removeAll()
+        isPlaying = false
+        delegate = nil
+        scene = nil
+    }
+
+    private func installAppObservers() {
+        let center = NotificationCenter.default
+        let handleVisibility: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updatePlaybackState()
+            }
+        }
+        appObservers.append(center.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main, using: handleVisibility))
+        appObservers.append(center.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main, using: handleVisibility))
+        appObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: NSApp, queue: .main, using: handleVisibility))
+        appObservers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main, using: handleVisibility))
+    }
+
+    private func removeWindowObservers() {
+        for token in windowObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        windowObservers.removeAll()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeWindowObservers()
+        if let win = window {
+            let center = NotificationCenter.default
+            let handleVisibility: @Sendable (Notification) -> Void = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updatePlaybackState()
+                }
+            }
+            windowObservers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: win, queue: .main, using: handleVisibility))
+            windowObservers.append(center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: win, queue: .main, using: handleVisibility))
+            windowObservers.append(center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: win, queue: .main, using: handleVisibility))
+            windowObservers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main, using: handleVisibility))
+        }
+        updatePlaybackState()
+    }
+
+    private var isWindowActuallyVisible: Bool {
+        guard let win = window,
+              NSApp.isActive,
+              !NSApp.isHidden,
+              win.isVisible,
+              !win.isMiniaturized,
+              win.occlusionState.contains(.visible)
+        else { return false }
+        return true
+    }
+
+    func updatePlaybackState() {
+        playbackWakeTask?.cancel()
+        playbackWakeTask = nil
+
+        let visible = isWindowActuallyVisible
+        if lastReportedVisibility != visible {
+            lastReportedVisibility = visible
+            onVisibilityChange?(visible)
+        }
+
+        guard visible else {
+            if isPlaying {
+                isPlaying = false
+            }
+            orbit.withLock { $0.lastRenderTime = nil }
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        let (shouldPlay, targetFPS, wakeDelay): (Bool, Int, TimeInterval?) = orbit.withLock { state in
+            let presetAnimating = now < presetAnimationEndTime
+            let canIdleSpin = state.idleSpinEnabled &&
+                state.activePreset == .perspective &&
+                !state.hasSelection &&
+                !state.isHovering &&
+                !state.isDragging
+
+            if presetAnimating {
+                let remaining = presetAnimationEndTime - now
+                return (true, 60, canIdleSpin ? remaining : remaining + 0.02)
+            }
+
+            if canIdleSpin {
+                let elapsed = now - state.lastInteractionTime
+                if elapsed >= state.idleDelay {
+                    return (true, 30, nil)
+                }
+                return (false, 60, state.idleDelay - elapsed)
+            }
+
+            return (false, 60, nil)
+        }
+
+        if preferredFramesPerSecond != targetFPS {
+            preferredFramesPerSecond = targetFPS
+        }
+
+        if isPlaying != shouldPlay {
+            if !shouldPlay {
+                orbit.withLock { $0.lastRenderTime = nil }
+            }
+            isPlaying = shouldPlay
+        }
+
+        if let wakeDelay {
+            let clamped = max(0.02, wakeDelay)
+            playbackWakeTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(clamped))
+                guard !Task.isCancelled else { return }
+                self?.updatePlaybackState()
+            }
+        }
     }
 
     func setCameraNode(_ node: SCNNode) {
@@ -367,11 +558,25 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
     }
 
     func setIdleSpinEnabled(_ enabled: Bool) {
-        orbit.withLock { $0.idleSpinEnabled = enabled }
+        let changed = orbit.withLock { state -> Bool in
+            guard state.idleSpinEnabled != enabled else { return false }
+            state.idleSpinEnabled = enabled
+            return true
+        }
+        if changed {
+            updatePlaybackState()
+        }
     }
 
     func setHasSelection(_ hasSelection: Bool) {
-        orbit.withLock { $0.hasSelection = hasSelection }
+        let changed = orbit.withLock { state -> Bool in
+            guard state.hasSelection != hasSelection else { return false }
+            state.hasSelection = hasSelection
+            return true
+        }
+        if changed {
+            updatePlaybackState()
+        }
     }
 
     override func updateTrackingAreas() {
@@ -409,7 +614,11 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
             state.lastInteractionTime = now
             return (state.cameraNode, state.cameraPositionLocked())
         }
+        if animated {
+            presetAnimationEndTime = now + 0.34
+        }
         applyCameraTransform(cam: cam, pos: pos, animated: animated)
+        updatePlaybackState()
     }
 
     nonisolated func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
@@ -452,11 +661,19 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         orbit.withLock { $0.isHovering = true }
+        updatePlaybackState()
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        orbit.withLock { $0.isHovering = true }
+        let wasHovering = orbit.withLock { state -> Bool in
+            let prev = state.isHovering
+            state.isHovering = true
+            return prev
+        }
+        if !wasHovering {
+            updatePlaybackState()
+        }
         let loc = convert(event.locationInWindow, from: nil)
         onHoverPart?(hitPart(at: loc))
     }
@@ -469,6 +686,7 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
             state.lastInteractionTime = now
         }
         onHoverPart?(nil)
+        updatePlaybackState()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -478,6 +696,7 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
             state.isDragging = true
             state.lastInteractionTime = now
         }
+        updatePlaybackState()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -501,6 +720,7 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
             state.lastInteractionTime = now
         }
         let upPoint = convert(event.locationInWindow, from: nil)
+        updatePlaybackState()
         guard let down = downPoint else { return }
         downPoint = nil
         let dx = upPoint.x - down.x
@@ -528,6 +748,7 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
 
         if let (cam, pos) = result {
             applyCameraTransform(cam: cam, pos: pos, animated: false)
+            updatePlaybackState()
         } else {
             nextResponder?.scrollWheel(with: event)
         }
@@ -544,6 +765,7 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
         }
         if let (cam, pos) = result {
             applyCameraTransform(cam: cam, pos: pos, animated: false)
+            updatePlaybackState()
         }
     }
 

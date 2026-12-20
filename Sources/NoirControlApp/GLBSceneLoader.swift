@@ -79,6 +79,10 @@ enum CameraPreset: String, CaseIterable, Identifiable {
 final class GLBSceneLoader {
     private static var cachedTemplateRoot: SCNNode?
 
+    static func purgeCache() {
+        cachedTemplateRoot = nil
+    }
+
     static func loadMouseSceneRoot() -> SCNNode? {
         if let template = cachedTemplateRoot {
             return cloneWithUniqueMaterials(template)
@@ -86,7 +90,7 @@ final class GLBSceneLoader {
 
         let url = Bundle.main.url(forResource: "noir-m1-nex", withExtension: "glb")
             ?? Bundle.module.url(forResource: "noir-m1-nex", withExtension: "glb")
-        guard let url, let data = try? Data(contentsOf: url) else {
+        guard let url, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
             return nil
         }
         guard let root = parseGLB(data: data) else {
@@ -181,11 +185,6 @@ final class GLBSceneLoader {
         let jsonType = readUInt32LE(data, at: 16)
         guard jsonType == 0x4E4F534A, 20 + jsonLength <= data.count else { return nil }
 
-        let jsonData = data.subdata(in: 20..<(20 + jsonLength))
-        guard let doc = try? JSONDecoder().decode(GLTFDoc.self, from: jsonData) else {
-            return nil
-        }
-
         let binHeaderOffset = 20 + jsonLength
         guard binHeaderOffset + 8 <= data.count else { return nil }
         let binLength = Int(readUInt32LE(data, at: binHeaderOffset))
@@ -193,16 +192,30 @@ final class GLBSceneLoader {
         guard binType == 0x004E4942 else { return nil }
         let binStart = binHeaderOffset + 8
         let binEnd = min(data.count, binStart + binLength)
-        let binData = data.subdata(in: binStart..<binEnd)
 
         let modelContainer = SCNNode()
         modelContainer.name = "mouse_model_container"
-        let sceneIdx = doc.scene ?? 0
-        guard sceneIdx < doc.scenes.count else { return nil }
 
-        for rootIdx in doc.scenes[sceneIdx].nodes {
-            buildNode(index: rootIdx, doc: doc, binData: binData, parent: modelContainer)
+        let parsed: Bool = data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            let jsonData = Data(
+                bytesNoCopy: UnsafeMutableRawPointer(mutating: base.advanced(by: 20)),
+                count: jsonLength,
+                deallocator: .none
+            )
+            guard let doc = try? JSONDecoder().decode(GLTFDoc.self, from: jsonData) else {
+                return false
+            }
+            let sceneIdx = doc.scene ?? 0
+            guard sceneIdx < doc.scenes.count else { return false }
+
+            let binRaw = UnsafeRawBufferPointer(rebasing: raw[binStart..<binEnd])
+            for rootIdx in doc.scenes[sceneIdx].nodes {
+                buildNode(index: rootIdx, doc: doc, binRaw: binRaw, parent: modelContainer)
+            }
+            return true
         }
+        guard parsed else { return nil }
 
         // Center mouse at origin, rotate -90 deg X so +Z (top) faces +Y (up) and +Y (front) faces -Z
         let (minV, maxV) = modelContainer.boundingBox
@@ -256,7 +269,7 @@ final class GLBSceneLoader {
         return nil
     }
 
-    private static func buildNode(index: Int, doc: GLTFDoc, binData: Data, parent: SCNNode) {
+    private static func buildNode(index: Int, doc: GLTFDoc, binRaw: UnsafeRawBufferPointer, parent: SCNNode) {
         guard index < doc.nodes.count else { return }
         let gltfNode = doc.nodes[index]
 
@@ -272,7 +285,7 @@ final class GLBSceneLoader {
             let mesh = doc.meshes[meshIdx]
             if meshIdx == 50, let prim = mesh.primitives.first {
                 // Split combined thumb side button mesh into Back (Button 4) and Forward (Button 5)
-                let (backGeo, fwdGeo) = splitSideButtonsGeometry(prim: prim, doc: doc, binData: binData)
+                let (backGeo, fwdGeo) = splitSideButtonsGeometry(prim: prim, doc: doc, binRaw: binRaw)
                 if let backGeo {
                     let backNode = SCNNode(geometry: backGeo)
                     backNode.name = "part:\(Mouse3DPart.sideBack.rawValue)"
@@ -287,7 +300,7 @@ final class GLBSceneLoader {
                 let part = classifyPart(nodeIndex: index, meshIndex: meshIdx)
                 // Skip hidden internal PCB/microswitch meshes to keep rendering crisp and fast
                 if part != .internalPart {
-                    if let prim = mesh.primitives.first, let geo = makeGeometry(prim: prim, doc: doc, binData: binData, part: part) {
+                    if let prim = mesh.primitives.first, let geo = makeGeometry(prim: prim, doc: doc, binRaw: binRaw, part: part) {
                         scnNode.geometry = geo
                     }
                     scnNode.name = "part:\(part.rawValue)"
@@ -303,7 +316,7 @@ final class GLBSceneLoader {
         parent.addChildNode(scnNode)
 
         for childIdx in gltfNode.children ?? [] {
-            buildNode(index: childIdx, doc: doc, binData: binData, parent: scnNode)
+            buildNode(index: childIdx, doc: doc, binRaw: binRaw, parent: scnNode)
         }
     }
 
@@ -346,33 +359,182 @@ final class GLBSceneLoader {
         }
     }
 
+    private struct VertexKey: Hashable {
+        let px: UInt32
+        let py: UInt32
+        let pz: UInt32
+        let nx: UInt16
+        let ny: UInt16
+        let nz: UInt16
+    }
+
+    private struct PackedVec3Accessor {
+        let count: Int
+        let offset: Int
+        let stride: Int
+    }
+
+    private static func resolveVec3Accessor(
+        accIdx: Int?,
+        doc: GLTFDoc,
+        binDataCount: Int
+    ) -> PackedVec3Accessor? {
+        guard let accIdx, accIdx < doc.accessors.count else { return nil }
+        let acc = doc.accessors[accIdx]
+        guard acc.count > 0,
+              acc.componentType == 5126, // FLOAT
+              let bvIdx = acc.bufferView,
+              bvIdx < doc.bufferViews.count
+        else { return nil }
+        let bv = doc.bufferViews[bvIdx]
+        let stride = bv.byteStride ?? 12
+        let offset = (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0)
+        guard offset >= 0,
+              stride >= 12,
+              offset + (acc.count - 1) * stride + 12 <= binDataCount
+        else { return nil }
+        return PackedVec3Accessor(count: acc.count, offset: offset, stride: stride)
+    }
+
     private static func makeGeometry(
         prim: GLTFPrimitive,
         doc: GLTFDoc,
-        binData: Data,
+        binRaw: UnsafeRawBufferPointer,
         part: Mouse3DPart
     ) -> SCNGeometry? {
-        guard let posIdx = prim.attributes["POSITION"], posIdx < doc.accessors.count else { return nil }
-        let sources = makeGeometrySources(prim: prim, doc: doc, binData: binData)
-        guard !sources.isEmpty,
+        guard let posInfo = resolveVec3Accessor(accIdx: prim.attributes["POSITION"], doc: doc, binDataCount: binRaw.count),
               let indicesIdx = prim.indices,
               indicesIdx < doc.accessors.count
         else { return nil }
 
         let idxAcc = doc.accessors[indicesIdx]
-        guard let bvIdx = idxAcc.bufferView, bvIdx < doc.bufferViews.count else { return nil }
-        let bv = doc.bufferViews[bvIdx]
-        let offset = (bv.byteOffset ?? 0) + (idxAcc.byteOffset ?? 0)
-        let bytesPerIndex = idxAcc.componentType == 5125 ? 4 : 2
-        let byteLen = idxAcc.count * bytesPerIndex
-        guard offset + byteLen <= binData.count else { return nil }
+        guard idxAcc.count >= 3,
+              let bvIdx = idxAcc.bufferView,
+              bvIdx < doc.bufferViews.count
+        else { return nil }
+        let idxBV = doc.bufferViews[bvIdx]
+        let idxOffset = (idxBV.byteOffset ?? 0) + (idxAcc.byteOffset ?? 0)
+        let srcBytesPerIndex = idxAcc.componentType == 5125 ? 4 : 2
+        let idxByteLen = idxAcc.count * srcBytesPerIndex
+        guard idxOffset >= 0, idxOffset + idxByteLen <= binRaw.count else { return nil }
 
-        let idxData = binData.subdata(in: offset..<(offset + byteLen))
+        let normInfo = resolveVec3Accessor(accIdx: prim.attributes["NORMAL"], doc: doc, binDataCount: binRaw.count)
+        let hasNormals = normInfo != nil && normInfo!.count == posInfo.count
+
+        // Weld identical (position, Float16-normal) vertices and compact indices to UInt16 when possible.
+        var remap = [UInt32](repeating: 0, count: posInfo.count)
+        var uniquePosBytes: [UInt32] = []
+        uniquePosBytes.reserveCapacity(posInfo.count * 3)
+        var uniqueNormBits: [UInt16] = []
+        if hasNormals {
+            uniqueNormBits.reserveCapacity(posInfo.count * 3)
+        }
+        var seen: [VertexKey: UInt32] = Dictionary(minimumCapacity: posInfo.count)
+        var uniqueCount: UInt32 = 0
+
+        for i in 0..<posInfo.count {
+            let pOff = posInfo.offset + i * posInfo.stride
+            let px = UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: pOff, as: UInt32.self))
+            let py = UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: pOff + 4, as: UInt32.self))
+            let pz = UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: pOff + 8, as: UInt32.self))
+
+            let nx: UInt16
+            let ny: UInt16
+            let nz: UInt16
+            if let normInfo, hasNormals {
+                let nOff = normInfo.offset + i * normInfo.stride
+                let fx = Float(bitPattern: UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: nOff, as: UInt32.self)))
+                let fy = Float(bitPattern: UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: nOff + 4, as: UInt32.self)))
+                let fz = Float(bitPattern: UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: nOff + 8, as: UInt32.self)))
+                nx = Float16(fx).bitPattern
+                ny = Float16(fy).bitPattern
+                nz = Float16(fz).bitPattern
+            } else {
+                nx = 0; ny = 0; nz = 0
+            }
+
+            let key = VertexKey(px: px, py: py, pz: pz, nx: nx, ny: ny, nz: nz)
+            if let existing = seen[key] {
+                remap[i] = existing
+            } else {
+                let newIdx = uniqueCount
+                seen[key] = newIdx
+                remap[i] = newIdx
+                uniqueCount += 1
+                uniquePosBytes.append(px)
+                uniquePosBytes.append(py)
+                uniquePosBytes.append(pz)
+                if hasNormals {
+                    uniqueNormBits.append(nx)
+                    uniqueNormBits.append(ny)
+                    uniqueNormBits.append(nz)
+                }
+            }
+        }
+
+        let finalCount = Int(uniqueCount)
+        guard finalCount > 0 else { return nil }
+
+        var sources: [SCNGeometrySource] = []
+        let posData = uniquePosBytes.withUnsafeBytes { Data($0) }
+        sources.append(SCNGeometrySource(
+            data: posData,
+            semantic: .vertex,
+            vectorCount: finalCount,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: 4,
+            dataOffset: 0,
+            dataStride: 12
+        ))
+
+        if hasNormals {
+            let normData = uniqueNormBits.withUnsafeBytes { Data($0) }
+            sources.append(SCNGeometrySource(
+                data: normData,
+                semantic: .normal,
+                vectorCount: finalCount,
+                usesFloatComponents: true,
+                componentsPerVector: 3,
+                bytesPerComponent: 2,
+                dataOffset: 0,
+                dataStride: 6
+            ))
+        }
+
+        let useU16 = finalCount <= Int(UInt16.max)
+        let idxData: Data
+        if useU16 {
+            var out = [UInt16](repeating: 0, count: idxAcc.count)
+            for i in 0..<idxAcc.count {
+                let srcIdx: Int
+                if srcBytesPerIndex == 4 {
+                    srcIdx = Int(UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: idxOffset + i * 4, as: UInt32.self)))
+                } else {
+                    srcIdx = Int(UInt16(littleEndian: binRaw.loadUnaligned(fromByteOffset: idxOffset + i * 2, as: UInt16.self)))
+                }
+                out[i] = srcIdx < remap.count ? UInt16(remap[srcIdx]) : 0
+            }
+            idxData = out.withUnsafeBytes { Data($0) }
+        } else {
+            var out = [UInt32](repeating: 0, count: idxAcc.count)
+            for i in 0..<idxAcc.count {
+                let srcIdx: Int
+                if srcBytesPerIndex == 4 {
+                    srcIdx = Int(UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: idxOffset + i * 4, as: UInt32.self)))
+                } else {
+                    srcIdx = Int(UInt16(littleEndian: binRaw.loadUnaligned(fromByteOffset: idxOffset + i * 2, as: UInt16.self)))
+                }
+                out[i] = srcIdx < remap.count ? remap[srcIdx] : 0
+            }
+            idxData = out.withUnsafeBytes { Data($0) }
+        }
+
         let element = SCNGeometryElement(
             data: idxData,
             primitiveType: .triangles,
             primitiveCount: idxAcc.count / 3,
-            bytesPerIndex: bytesPerIndex
+            bytesPerIndex: useU16 ? 2 : 4
         )
 
         let geo = SCNGeometry(sources: sources, elements: [element])
@@ -383,9 +545,9 @@ final class GLBSceneLoader {
     private static func splitSideButtonsGeometry(
         prim: GLTFPrimitive,
         doc: GLTFDoc,
-        binData: Data
+        binRaw: UnsafeRawBufferPointer
     ) -> (SCNGeometry?, SCNGeometry?) {
-        let sources = makeGeometrySources(prim: prim, doc: doc, binData: binData)
+        let sources = makeGeometrySources(prim: prim, doc: doc, binRaw: binRaw)
         guard let posIdx = prim.attributes["POSITION"],
               let indicesIdx = prim.indices
         else { return (nil, nil) }
@@ -407,23 +569,16 @@ final class GLBSceneLoader {
 
         func readIndex(_ i: Int) -> UInt32 {
             if isU32 {
-                return readUInt32LE(binData, at: idxBase + i * 4)
+                return UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: idxBase + i * 4, as: UInt32.self))
             } else {
-                var val: UInt16 = 0
-                _ = withUnsafeMutableBytes(of: &val) { ptr in
-                    binData.copyBytes(to: ptr, from: (idxBase + i * 2)..<(idxBase + i * 2 + 2))
-                }
-                return UInt32(UInt16(littleEndian: val))
+                return UInt32(UInt16(littleEndian: binRaw.loadUnaligned(fromByteOffset: idxBase + i * 2, as: UInt16.self)))
             }
         }
 
         func readPosY(_ vertexIndex: UInt32) -> Float {
             let offset = posBase + Int(vertexIndex) * posStride + 4
-            var bits: UInt32 = 0
-            _ = withUnsafeMutableBytes(of: &bits) { ptr in
-                binData.copyBytes(to: ptr, from: offset..<(offset + 4))
-            }
-            return Float(bitPattern: UInt32(littleEndian: bits))
+            let bits = UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+            return Float(bitPattern: bits)
         }
 
         let triCount = idxAcc.count / 3
@@ -441,12 +596,16 @@ final class GLBSceneLoader {
 
         func buildSubGeo(indices: [UInt32], part: Mouse3DPart) -> SCNGeometry? {
             guard !indices.isEmpty else { return nil }
-            let data = indices.withUnsafeBytes { Data($0) }
+            let maxIdx = indices.max() ?? 0
+            let useU16 = maxIdx <= UInt32(UInt16.max)
+            let data: Data = useU16
+                ? indices.map { UInt16($0) }.withUnsafeBytes { Data($0) }
+                : indices.withUnsafeBytes { Data($0) }
             let elem = SCNGeometryElement(
                 data: data,
                 primitiveType: .triangles,
                 primitiveCount: indices.count / 3,
-                bytesPerIndex: 4
+                bytesPerIndex: useU16 ? 2 : 4
             )
             let geo = SCNGeometry(sources: sources, elements: [elem])
             geo.materials = [defaultMaterial(for: part)]
@@ -462,20 +621,16 @@ final class GLBSceneLoader {
     private static func makeGeometrySources(
         prim: GLTFPrimitive,
         doc: GLTFDoc,
-        binData: Data
+        binRaw: UnsafeRawBufferPointer
     ) -> [SCNGeometrySource] {
         var sources: [SCNGeometrySource] = []
 
         if let posIdx = prim.attributes["POSITION"],
-           let src = makeSource(accIdx: posIdx, semantic: .vertex, components: 3, doc: doc, binData: binData) {
+           let src = makeSource(accIdx: posIdx, semantic: .vertex, components: 3, doc: doc, binRaw: binRaw) {
             sources.append(src)
         }
         if let normIdx = prim.attributes["NORMAL"],
-           let src = makeSource(accIdx: normIdx, semantic: .normal, components: 3, doc: doc, binData: binData) {
-            sources.append(src)
-        }
-        if let uvIdx = prim.attributes["TEXCOORD_0"],
-           let src = makeSource(accIdx: uvIdx, semantic: .texcoord, components: 2, doc: doc, binData: binData) {
+           let src = makeSource(accIdx: normIdx, semantic: .normal, components: 3, doc: doc, binRaw: binRaw) {
             sources.append(src)
         }
         return sources
@@ -486,25 +641,80 @@ final class GLBSceneLoader {
         semantic: SCNGeometrySource.Semantic,
         components: Int,
         doc: GLTFDoc,
-        binData: Data
+        binRaw: UnsafeRawBufferPointer
     ) -> SCNGeometrySource? {
         guard accIdx < doc.accessors.count else { return nil }
         let acc = doc.accessors[accIdx]
-        guard let bvIdx = acc.bufferView, bvIdx < doc.bufferViews.count else { return nil }
+        guard acc.count > 0,
+              acc.componentType == 5126, // FLOAT
+              let bvIdx = acc.bufferView,
+              bvIdx < doc.bufferViews.count
+        else { return nil }
+
         let bv = doc.bufferViews[bvIdx]
-        let stride = bv.byteStride ?? (components * 4)
+        let srcBytesPerComponent = 4
+        let srcPackedStride = components * srcBytesPerComponent
+        let stride = bv.byteStride ?? srcPackedStride
         let offset = (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0)
-        guard offset + max(0, acc.count - 1) * stride + components * 4 <= binData.count else { return nil }
+        guard offset >= 0,
+              stride >= srcPackedStride,
+              offset + (acc.count - 1) * stride + srcPackedStride <= binRaw.count
+        else { return nil }
+
+        // Pack normals as Float16 (half-float) to halve CPU + GPU normal memory with identical shading.
+        if semantic == .normal, components == 3 {
+            var halfBits = [UInt16](repeating: 0, count: acc.count * 3)
+            for i in 0..<acc.count {
+                let vOff = offset + i * stride
+                for c in 0..<3 {
+                    let bits = UInt32(littleEndian: binRaw.loadUnaligned(fromByteOffset: vOff + c * 4, as: UInt32.self))
+                    halfBits[i * 3 + c] = Float16(Float(bitPattern: bits)).bitPattern
+                }
+            }
+            let packedData = halfBits.withUnsafeBytes { Data($0) }
+            return SCNGeometrySource(
+                data: packedData,
+                semantic: semantic,
+                vectorCount: acc.count,
+                usesFloatComponents: true,
+                componentsPerVector: components,
+                bytesPerComponent: 2,
+                dataOffset: 0,
+                dataStride: 6
+            )
+        }
+
+        // Slice or de-interleave into a tightly packed buffer so SceneKit's Metal
+        // uploader allocates only this attribute's bytes instead of the whole GLB.
+        let packedByteCount = acc.count * srcPackedStride
+        let packedData: Data
+        if stride == srcPackedStride {
+            guard let base = binRaw.baseAddress else { return nil }
+            packedData = Data(bytes: base.advanced(by: offset), count: packedByteCount)
+        } else {
+            var out = Data(count: packedByteCount)
+            out.withUnsafeMutableBytes { dstRaw in
+                guard let srcBase = binRaw.baseAddress, let dstBase = dstRaw.baseAddress else { return }
+                for i in 0..<acc.count {
+                    memcpy(
+                        dstBase.advanced(by: i * srcPackedStride),
+                        srcBase.advanced(by: offset + i * stride),
+                        srcPackedStride
+                    )
+                }
+            }
+            packedData = out
+        }
 
         return SCNGeometrySource(
-            data: binData,
+            data: packedData,
             semantic: semantic,
             vectorCount: acc.count,
             usesFloatComponents: true,
             componentsPerVector: components,
-            bytesPerComponent: 4,
-            dataOffset: offset,
-            dataStride: stride
+            bytesPerComponent: srcBytesPerComponent,
+            dataOffset: 0,
+            dataStride: srcPackedStride
         )
     }
 
@@ -612,12 +822,51 @@ final class GLBSceneLoader {
         }
     }
 
+    struct LightingTargets {
+        weak var wheelGlowLight: SCNLight?
+        weak var dpiLogoMaterial: SCNMaterial?
+        weak var wheelRimMaterial: SCNMaterial?
+    }
+
+    static func lightingTargets(in root: SCNNode) -> LightingTargets {
+        var targets = LightingTargets()
+        root.enumerateChildNodes { node, _ in
+            if node.name == "wheel_glow_light", let light = node.light {
+                targets.wheelGlowLight = light
+                return
+            }
+            guard let name = node.name, let mat = node.geometry?.firstMaterial else { return }
+            if name == "part:\(Mouse3DPart.dpiLogoLed.rawValue)" {
+                targets.dpiLogoMaterial = mat
+            } else if name == "part:\(Mouse3DPart.wheelRim.rawValue)" {
+                targets.wheelRimMaterial = mat
+            }
+        }
+        return targets
+    }
+
     static func applyLighting(
         dpiLed: DpiLedConfig,
         activeStageColor: NoirCore.RGBColor,
         finish: MouseFinish,
         time: TimeInterval,
         to root: SCNNode
+    ) {
+        applyLighting(
+            dpiLed: dpiLed,
+            activeStageColor: activeStageColor,
+            finish: finish,
+            time: time,
+            to: lightingTargets(in: root)
+        )
+    }
+
+    static func applyLighting(
+        dpiLed: DpiLedConfig,
+        activeStageColor: NoirCore.RGBColor,
+        finish: MouseFinish,
+        time: TimeInterval,
+        to targets: LightingTargets
     ) {
         let factor = computeDpiLedFactor(dpiLed: dpiLed, time: time)
         let stageBase = NSColor(
@@ -644,19 +893,14 @@ final class GLBSceneLoader {
                 : NSColor(srgbRed: 0.34, green: 0.36, blue: 0.40, alpha: 1.0)
         }
 
-        root.enumerateChildNodes { node, _ in
-            if node.name == "wheel_glow_light", let light = node.light {
-                light.color = stageBase
-                light.intensity = CGFloat(150.0 * factor)
-                return
-            }
-            guard let name = node.name, let mat = node.geometry?.firstMaterial else { return }
-            if name == "part:\(Mouse3DPart.dpiLogoLed.rawValue)" {
-                mat.emission.contents = dpiEmission
-            } else if name == "part:\(Mouse3DPart.wheelRim.rawValue)" {
-                mat.diffuse.contents = wheelDiffuse
-                mat.emission.contents = dpiEmission
-            }
+        if let light = targets.wheelGlowLight {
+            light.color = stageBase
+            light.intensity = CGFloat(150.0 * factor)
+        }
+        targets.dpiLogoMaterial?.emission.contents = dpiEmission
+        if let wheelRim = targets.wheelRimMaterial {
+            wheelRim.diffuse.contents = wheelDiffuse
+            wheelRim.emission.contents = dpiEmission
         }
     }
 

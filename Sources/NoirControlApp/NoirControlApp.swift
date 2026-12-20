@@ -66,6 +66,7 @@ struct NoirControlApp: App {
             )
             .tint(NoirTheme.monoTint)
             .preferredColorScheme(appearanceMode.colorScheme)
+            .environment(\.isMainWindowVisible, appDelegate.menuBarController.isMainWindowVisible)
             .frame(minWidth: 880, minHeight: 600)
         }
         .windowToolbarStyle(.unified(showsTitle: false))

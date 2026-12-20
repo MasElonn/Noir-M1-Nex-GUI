@@ -1,16 +1,21 @@
 import SwiftUI
 import AppKit
+import Observation
 import NoirCore
 
 @MainActor
+@Observable
 final class MenuBarController: NSObject, NSWindowDelegate {
-    private let store: DeviceStore
-    private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
-    private var hostingController: NSHostingController<MenuBarView>?
-    private weak var mainWindow: NSWindow?
-    private var isObservingStore = false
-    private var defaultsObserver: NSObjectProtocol?
+    private(set) var isMainWindowVisible: Bool = true
+
+    @ObservationIgnored private let store: DeviceStore
+    @ObservationIgnored private var statusItem: NSStatusItem?
+    @ObservationIgnored private let popover = NSPopover()
+    @ObservationIgnored private var hostingController: NSHostingController<MenuBarView>?
+    @ObservationIgnored private weak var mainWindow: NSWindow?
+    @ObservationIgnored private var isObservingStore = false
+    @ObservationIgnored private var defaultsObserver: NSObjectProtocol?
+    @ObservationIgnored private var windowKeyObserver: NSObjectProtocol?
 
     private var appearanceMode: AppAppearanceMode {
         let raw = UserDefaults.standard.string(forKey: "noir.appearanceMode") ?? AppAppearanceMode.dark.rawValue
@@ -48,19 +53,8 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         }
         statusItem = item
 
-        let rootView = MenuBarView(
-            store: store,
-            onOpenMainWindow: { [weak self] in
-                self?.openMainWindow()
-            }
-        )
-        let hosting = NSHostingController(rootView: rootView)
-        hosting.sizingOptions = [.preferredContentSize]
-        hostingController = hosting
-
         popover.behavior = .transient
         popover.animates = true
-        popover.contentViewController = hosting
         popover.appearance = appearanceMode.nsAppearance
 
         updateStatusItemButton()
@@ -87,10 +81,24 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         guard mainWindow !== window else { return }
         mainWindow = window
         window.delegate = self
+        isMainWindowVisible = window.isVisible
+        if let existing = windowKeyObserver {
+            NotificationCenter.default.removeObserver(existing)
+        }
+        windowKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isMainWindowVisible = true
+            }
+        }
     }
 
     func openMainWindow() {
         popover.performClose(nil)
+        isMainWindowVisible = true
         NSApplication.shared.activate(ignoringOtherApps: true)
         if let window = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
             if window.isMiniaturized {
@@ -101,6 +109,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     }
 
     func reopenMainWindowIfNeeded() {
+        isMainWindowVisible = true
         if let window = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
             if window.isMiniaturized {
                 window.deminiaturize(nil)
@@ -112,10 +121,26 @@ final class MenuBarController: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === mainWindow {
+            isMainWindowVisible = false
+            GLBSceneLoader.purgeCache()
             sender.orderOut(nil)
             return false
         }
         return true
+    }
+
+    private func ensurePopoverContent() {
+        guard hostingController == nil else { return }
+        let rootView = MenuBarView(
+            store: store,
+            onOpenMainWindow: { [weak self] in
+                self?.openMainWindow()
+            }
+        )
+        let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = [.preferredContentSize]
+        hostingController = hosting
+        popover.contentViewController = hosting
     }
 
     @objc private func togglePopover(_ sender: Any?) {
@@ -124,6 +149,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             return
         }
         guard let button = statusItem?.button else { return }
+        ensurePopoverContent()
         popover.appearance = appearanceMode.nsAppearance
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
