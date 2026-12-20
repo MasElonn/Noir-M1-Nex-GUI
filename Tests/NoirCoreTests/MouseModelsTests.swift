@@ -126,4 +126,39 @@ final class MouseModelsTests: XCTestCase {
         let barOn = LedBarConfig(mode: 2, color: RGBColor(r: 1, g: 2, b: 3), speed: 5, brightness: 8, enabled: false)
         XCTAssertEqual(barOn.encodedPayload()[7], 0x01)
     }
+
+    func testEncodeFlashSlicesRoundTripsThroughParse() throws {
+        var cfg = MouseConfig.defaultConfig
+        cfg.pollingRate = 2000
+        cfg.maxDpiStages = 4
+        cfg.activeDpiStage = 2
+        cfg.lodMm = 2
+        cfg.debounceMs = 4
+        cfg.motionSync = true
+        cfg.angleSnapping = true
+        cfg.rippleControl = true
+        cfg.powerModeHP = true
+        cfg.idleLightsOffUnits = 30
+        cfg.moveOffLed = true
+        cfg.sensorSleepUnits = 60
+        cfg.dpiStages[2].dpi = 3200
+        cfg.dpiStages[2].color = RGBColor(r: 12, g: 34, b: 56)
+        cfg.dpiLed = DpiLedConfig(mode: 2, brightness: 7, speed: 4, enabled: true)
+        cfg.keys[3].action = .media(0x00CD)
+
+        var flash = [UInt8](repeating: 0, count: 192)
+        for slice in cfg.encodeFlashSlices() {
+            let start = Int(slice.address)
+            flash.replaceSubrange(start..<(start + slice.data.count), with: slice.data)
+        }
+
+        let parsed = try MouseConfig.parse(fromFlash: flash)
+        XCTAssertTrue(cfg.matchesCoreHardwareSettings(parsed))
+        XCTAssertEqual(parsed.pollingRate, 2000)
+        XCTAssertEqual(parsed.maxDpiStages, 4)
+        XCTAssertEqual(parsed.activeDpiStage, 2)
+        XCTAssertEqual(parsed.dpiStages[2].dpi, 3200)
+        XCTAssertEqual(parsed.dpiStages[2].color, RGBColor(r: 12, g: 34, b: 56))
+        XCTAssertEqual(parsed.keys[3].action, .media(0x00CD))
+    }
 }

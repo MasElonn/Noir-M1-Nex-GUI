@@ -20,6 +20,8 @@ public final class DeviceStore {
     public var errorBanner: String?
 
     private let device: NoirDeviceActor
+    private let profileStoreURL: URL
+    private var hostProfiles: HostProfilesData
     private var fieldGenerations: [ConfigFieldKey: UInt64] = [:]
     private var debounceTasks: [ConfigFieldKey: Task<Void, Never>] = [:]
     private var tailTask: Task<Void, Never>?
@@ -28,9 +30,61 @@ public final class DeviceStore {
     private var attachmentListenerTask: Task<Void, Never>?
     private var statusChangeListenerTask: Task<Void, Never>?
 
-    public init(device: NoirDeviceActor = NoirDeviceActor()) {
+    public init(device: NoirDeviceActor = NoirDeviceActor(), profileStoreURL: URL? = nil) {
         self.device = device
+        let resolvedURL = profileStoreURL ?? Self.defaultProfileStoreURL()
+        self.profileStoreURL = resolvedURL
+        let loaded = Self.loadHostProfiles(from: resolvedURL)
+        self.hostProfiles = loaded
+
+        let activeCfg = loaded.customizedProfiles[Int(loaded.activeProfile)] ?? MouseConfig.defaultConfig
+        self.config = activeCfg
+        self.confirmedConfig = activeCfg
+        self.status.profile = loaded.activeProfile
+        self.confirmedStatus.profile = loaded.activeProfile
+
         startListeners()
+    }
+
+    private static func defaultProfileStoreURL() -> URL {
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+        if isRunningTests {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("noir-test-profiles-\(UUID().uuidString).json")
+        }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return appSupport
+            .appendingPathComponent("NoirControl", isDirectory: true)
+            .appendingPathComponent("profiles.json")
+    }
+
+    private static func loadHostProfiles(from url: URL) -> HostProfilesData {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(HostProfilesData.self, from: data)
+        else {
+            return HostProfilesData()
+        }
+        return HostProfilesData(
+            activeProfile: min(3, decoded.activeProfile),
+            customizedProfiles: decoded.customizedProfiles
+        )
+    }
+
+    private func saveHostProfiles() {
+        let dir = profileStoreURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(hostProfiles) {
+            try? data.write(to: profileStoreURL, options: .atomic)
+        }
+    }
+
+    private func persistActiveProfileConfig() {
+        hostProfiles.customizedProfiles[Int(status.profile)] = confirmedConfig
+        saveHostProfiles()
     }
 
     private func startListeners() {
@@ -46,6 +100,16 @@ public final class DeviceStore {
                 self.handleDisconnect()
             }
         }
+        statusChangeListenerTask = Task { [weak self] in
+            guard let self else { return }
+            for await event in self.device.statusChangeEvents {
+                await self.handleDeviceStatusChanged(event)
+            }
+        }
+    }
+
+    private func ensureAttachmentMonitorStarted() {
+        guard attachmentListenerTask == nil else { return }
         attachmentListenerTask = Task { [weak self] in
             guard let self else { return }
             await self.device.startAttachmentMonitor()
@@ -56,12 +120,6 @@ public final class DeviceStore {
                         await self.connect()
                     }
                 }
-            }
-        }
-        statusChangeListenerTask = Task { [weak self] in
-            guard let self else { return }
-            for await event in self.device.statusChangeEvents {
-                await self.handleDeviceStatusChanged(event)
             }
         }
     }
@@ -80,6 +138,7 @@ public final class DeviceStore {
                     let clamped = min(Int(self.config.maxDpiStages), Int(stage))
                     self.config.activeDpiStage = UInt8(clamped)
                     self.confirmedConfig.activeDpiStage = UInt8(clamped)
+                    self.persistActiveProfileConfig()
                     let dpiVal = self.config.dpiStages[clamped].dpi
                     self.statusMessage = "Stage \(clamped + 1) (\(dpiVal) DPI)"
                 }
@@ -87,12 +146,14 @@ public final class DeviceStore {
                     let rate = try await self.device.readPollingRate()
                     self.config.pollingRate = rate
                     self.confirmedConfig.pollingRate = rate
+                    self.persistActiveProfileConfig()
                     self.statusMessage = "Polling rate \(rate) Hz"
                 }
                 if event.dpiLedChanged {
                     let led = try await self.device.readDpiLed()
                     self.config.dpiLed = led
                     self.confirmedConfig.dpiLed = led
+                    self.persistActiveProfileConfig()
                 }
                 if event.ledBarChanged {
                     let bar = try await self.device.readLedBar()
@@ -153,23 +214,22 @@ public final class DeviceStore {
         await newTask.value
     }
 
-    private func performRefreshInternal() async {
+    private func performRefreshInternal(syncHostToMouse: Bool = false) async {
         guard connected else { return }
         let startGens = fieldGenerations
         isSyncing = true
         defer { isSyncing = false }
 
         do {
-            let snap = try await device.refreshAll()
+            var snap = try await device.refreshAll()
             confirmedStatus = snap.status
-            confirmedConfig = snap.config
             shortcuts = snap.shortcuts
             macros = snap.macros
 
-            // Preserve any field the user edited while refreshAll() was in flight
-            if generation(for: .profile) == (startGens[.profile] ?? 0) {
-                status.profile = snap.status.profile
-            }
+            // Active profile is host-managed (M1-Nex hardware has a single flash slot)
+            status.profile = hostProfiles.activeProfile
+            confirmedStatus.profile = hostProfiles.activeProfile
+
             if generation(for: .longRange) == (startGens[.longRange] ?? 0) {
                 status.longRange = snap.status.longRange
             }
@@ -183,7 +243,26 @@ public final class DeviceStore {
             status.pairStatus = snap.status.pairStatus
             status.isWired = snap.status.isWired
 
-            applyRefreshedConfig(snap.config, startGens: startGens)
+            let activeIdx = Int(hostProfiles.activeProfile)
+            let effectiveConfig: MouseConfig
+            if let savedHostConfig = hostProfiles.customizedProfiles[activeIdx] {
+                if syncHostToMouse && !savedHostConfig.matchesCoreHardwareSettings(snap.config) {
+                    try await device.applyConfig(savedHostConfig)
+                    snap.config = savedHostConfig
+                }
+                effectiveConfig = savedHostConfig
+            } else {
+                // Untouched profiles hold default settings until the user changes a setting,
+                // while reflecting the mouse's current active DPI stage if valid.
+                var def = MouseConfig.defaultConfig
+                if snap.config.activeDpiStage <= def.maxDpiStages {
+                    def.activeDpiStage = snap.config.activeDpiStage
+                }
+                effectiveConfig = def
+            }
+
+            confirmedConfig = effectiveConfig
+            applyRefreshedConfig(effectiveConfig, startGens: startGens)
             statusMessage = "Synchronized (\(snap.status.version))"
         } catch {
             handleError(error)
@@ -283,6 +362,13 @@ public final class DeviceStore {
         case .longRange: confirmedStatus.longRange = status.longRange
         case .dongleRgb: confirmedStatus.dongleRgb = status.dongleRgb
         }
+
+        switch key {
+        case .profile, .longRange, .dongleRgb, .ledBar:
+            break
+        default:
+            persistActiveProfileConfig()
+        }
     }
 
     private func runFieldMutation(
@@ -349,9 +435,11 @@ public final class DeviceStore {
                 self.connected = true
                 self.needsInputMonitoringPermission = false
                 self.statusMessage = "Connected to Noir M1-Nex"
+                self.ensureAttachmentMonitorStarted()
             } catch {
                 self.connected = false
                 self.isSyncing = false
+                self.ensureAttachmentMonitorStarted()
                 if let noirErr = error as? NoirError, noirErr == .permissionDenied {
                     self.needsInputMonitoringPermission = true
                     self.errorBanner = noirErr.localizedDescription
@@ -363,7 +451,7 @@ public final class DeviceStore {
                 return
             }
             self.isSyncing = false
-            await self.performRefreshInternal()
+            await self.performRefreshInternal(syncHostToMouse: true)
         }
     }
 
@@ -395,6 +483,7 @@ public final class DeviceStore {
             if self.config.activeDpiStage != UInt8(clamped) {
                 self.config.activeDpiStage = UInt8(clamped)
                 self.confirmedConfig.activeDpiStage = UInt8(clamped)
+                self.persistActiveProfileConfig()
                 let dpiVal = self.config.dpiStages[clamped].dpi
                 self.statusMessage = "Stage \(clamped + 1) (\(dpiVal) DPI)"
             }
@@ -408,23 +497,46 @@ public final class DeviceStore {
     // MARK: - Overview & Wireless
 
     public func setProfile(_ profile: UInt8) async {
+        let previousProfile = hostProfiles.activeProfile
+        if !debounceTasks.isEmpty {
+            for task in debounceTasks.values {
+                task.cancel()
+            }
+            debounceTasks.removeAll()
+            hostProfiles.customizedProfiles[Int(previousProfile)] = config
+            saveHostProfiles()
+        }
+
         let clamped = min(3, profile)
         let gen = nextGeneration(for: .profile)
+        let targetConfig = hostProfiles.customizedProfiles[Int(clamped)] ?? MouseConfig.defaultConfig
+
         status.profile = clamped
+        confirmedStatus.profile = clamped
+        hostProfiles.activeProfile = clamped
+        saveHostProfiles()
+        config = targetConfig
+
         await enqueueOperation { [weak self] in
-            guard let self, self.connected, self.exclusiveOperation == nil else {
-                self?.revertField(.profile)
+            guard let self else { return }
+            if !self.connected {
+                if self.generation(for: .profile) == gen {
+                    self.confirmedConfig = targetConfig
+                }
+                return
+            }
+            guard self.exclusiveOperation == nil else {
+                self.errorBanner = "Another maintenance operation is currently running."
                 return
             }
             do {
-                try await self.device.setProfile(clamped)
-                self.confirmedStatus.profile = clamped
-                self.errorBanner = nil
-                await self.performRefreshInternal()
-            } catch {
+                try await self.device.applyConfig(targetConfig)
                 if self.generation(for: .profile) == gen {
-                    self.revertField(.profile)
+                    self.confirmedConfig = targetConfig
+                    self.errorBanner = nil
+                    self.statusMessage = "Profile \(clamped + 1) active"
                 }
+            } catch {
                 self.handleError(error)
             }
         }
@@ -866,6 +978,9 @@ public final class DeviceStore {
                 try await self.device.restoreFlash(from: url)
                 self.errorBanner = nil
                 if self.connected {
+                    let snap = try await self.device.refreshAll()
+                    self.hostProfiles.customizedProfiles[Int(self.status.profile)] = snap.config
+                    self.saveHostProfiles()
                     await self.performRefreshInternal()
                 }
                 self.statusMessage = "Flash backup restored"
@@ -890,6 +1005,8 @@ public final class DeviceStore {
             defer { self.exclusiveOperation = nil }
             do {
                 try await self.device.factoryReset()
+                self.hostProfiles.customizedProfiles.removeValue(forKey: Int(self.status.profile))
+                self.saveHostProfiles()
                 self.errorBanner = nil
                 if self.connected {
                     await self.performRefreshInternal()

@@ -122,5 +122,77 @@ final class DeviceStoreTests: XCTestCase {
 
         XCTAssertEqual(store.config.activeDpiStage, 3)
         XCTAssertEqual(store.confirmedConfig.activeDpiStage, 3)
+
+        // Switching to Profile 2 (default stage 0) and back to Profile 1 preserves stage 3
+        await store.setProfile(1)
+        XCTAssertEqual(store.config.activeDpiStage, 0)
+        await store.setProfile(0)
+        XCTAssertEqual(store.config.activeDpiStage, 3)
+    }
+
+    func testHostProfilesHoldDefaultsPersistPerProfileAndApplyToMouse() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("noir-host-profile-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockHIDTransport()
+        let actor = NoirDeviceActor(transport: mock)
+        let store = DeviceStore(device: actor, profileStoreURL: tempURL)
+
+        await store.connect()
+        XCTAssertEqual(store.status.profile, 0)
+        XCTAssertEqual(store.config.pollingRate, MouseConfig.defaultConfig.pollingRate)
+
+        // Customize Profile 1 on host + mouse
+        await store.setPollingRate(500)
+        await store.setAngleSnapping(true)
+        XCTAssertEqual(store.config.pollingRate, 500)
+        XCTAssertTrue(store.config.angleSnapping)
+
+        // Switch to untouched Profile 2 -> holds default settings and applies them to mouse without 0x0F
+        let txCountBeforeSwitch = await mock.sentPackets.count
+        await store.setProfile(1)
+        XCTAssertEqual(store.status.profile, 1)
+        XCTAssertEqual(store.config.pollingRate, 1000)
+        XCTAssertFalse(store.config.angleSnapping)
+
+        let txAfterSwitch = await mock.sentPackets.dropFirst(txCountBeforeSwitch)
+        XCTAssertFalse(
+            txAfterSwitch.contains(where: { $0.count > 1 && $0[1] == NoirProtocol.UsbCommand.setCurrentConfig.rawValue }),
+            "Host-managed profiles must not send unsupported 0x0F setCurrentConfig"
+        )
+
+        // Customize Profile 2 independently
+        await store.setPollingRate(2000)
+        await store.setRippleControl(true)
+
+        // Switch back to Profile 1 -> restores Profile 1 host config and writes it to mouse
+        await store.setProfile(0)
+        XCTAssertEqual(store.config.pollingRate, 500)
+        XCTAssertTrue(store.config.angleSnapping)
+        XCTAssertFalse(store.config.rippleControl)
+
+        // Re-create store from same host file -> persists activeProfile and customized profiles
+        let actor2 = NoirDeviceActor(transport: mock)
+        let reloadedStore = DeviceStore(device: actor2, profileStoreURL: tempURL)
+        await reloadedStore.connect()
+        XCTAssertEqual(reloadedStore.status.profile, 0)
+        XCTAssertEqual(reloadedStore.config.pollingRate, 500)
+        XCTAssertTrue(reloadedStore.config.angleSnapping)
+
+        // Profile 2 retains its saved host config; Profile 3 remains default
+        await reloadedStore.setProfile(1)
+        XCTAssertEqual(reloadedStore.config.pollingRate, 2000)
+        XCTAssertTrue(reloadedStore.config.rippleControl)
+
+        await reloadedStore.setProfile(2)
+        XCTAssertEqual(reloadedStore.config.pollingRate, MouseConfig.defaultConfig.pollingRate)
+        XCTAssertFalse(reloadedStore.config.rippleControl)
+
+        // Factory reset clears active profile customization back to default
+        await reloadedStore.setProfile(0)
+        await reloadedStore.factoryReset()
+        XCTAssertEqual(reloadedStore.config.pollingRate, MouseConfig.defaultConfig.pollingRate)
+        XCTAssertFalse(reloadedStore.config.angleSnapping)
     }
 }

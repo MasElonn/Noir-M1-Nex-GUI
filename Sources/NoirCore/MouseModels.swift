@@ -439,6 +439,119 @@ public struct MouseConfig: Sendable, Hashable, Codable {
             keys: keys
         )
     }
+
+    public func encodeFlashSlices(differingFrom baseline: MouseConfig? = nil) -> [(address: UInt16, data: [UInt8])] {
+        let records = encodeAllAlignedFlashRecords()
+        guard let baseline else { return records }
+        let baselineRecords = baseline.encodeAllAlignedFlashRecords()
+        return zip(records, baselineRecords).compactMap { target, current in
+            target.data == current.data ? nil : target
+        }
+    }
+
+    private func encodeAllAlignedFlashRecords() -> [(address: UInt16, data: [UInt8])] {
+        let rateReg = NoirProtocol.pollingRateToReg(pollingRate)
+        let rateChk = UInt8((0x55 - Int(rateReg)) & 0xFF)
+        let maxDpi = min(7, maxDpiStages)
+        let maxChk = UInt8((0x55 - Int(maxDpi)) & 0xFF)
+        let actDpi = min(maxDpi, activeDpiStage)
+        let actChk = UInt8((0x55 - Int(actDpi)) & 0xFF)
+
+        let lodReg: UInt8 = lodMm == 2 ? 0x01 : 0x00
+        let lodChk = UInt8((0x55 - Int(lodReg)) & 0xFF)
+
+        var records: [(address: UInt16, data: [UInt8])] = [
+            (NoirProtocol.FlashOffset.reportRate.rawValue, [rateReg, rateChk]),
+            (NoirProtocol.FlashOffset.maxDpi.rawValue, [maxDpi, maxChk]),
+            (NoirProtocol.FlashOffset.currentDpi.rawValue, [actDpi, actChk]),
+            (NoirProtocol.FlashOffset.silenceHeight.rawValue, [lodReg, lodChk]),
+        ]
+
+        for i in 0..<8 {
+            let stage = i < dpiStages.count ? dpiStages[i] : MouseConfig.defaultConfig.dpiStages[i]
+            let reg = NoirProtocol.dpiToReg(stage.dpi)
+            let pChk = UInt8((0x55 - Int(reg) * 2) & 0xFF)
+            records.append((NoirProtocol.FlashOffset.dpiPresets.rawValue + UInt16(i * 4), [reg, reg, 0x00, pChk]))
+        }
+
+        for i in 0..<8 {
+            let stage = i < dpiStages.count ? dpiStages[i] : MouseConfig.defaultConfig.dpiStages[i]
+            let c = stage.color
+            let cChk = UInt8((0x55 - (Int(c.r) + Int(c.g) + Int(c.b))) & 0xFF)
+            records.append((NoirProtocol.FlashOffset.dpiColors.rawValue + UInt16(i * 4), [c.r, c.g, c.b, cChk]))
+        }
+
+        var normalizedLed = dpiLed
+        normalizedLed.enabled = normalizedLed.mode > 0
+        records.append((NoirProtocol.FlashOffset.dpiLed.rawValue, normalizedLed.encodedPayload()))
+
+        for k in 0..<16 {
+            let binding = k < keys.count
+                ? keys[k]
+                : KeyBinding(keyNum: UInt8(k + 1), action: KeyBinding.defaultAction(forButton: UInt8(k + 1)))
+            records.append((NoirProtocol.FlashOffset.keyMap.rawValue + UInt16(k * 4), binding.encodedChunk()))
+        }
+
+        let deb = min(12, debounceMs)
+        let debChk = UInt8((0x55 - Int(deb)) & 0xFF)
+        let ms: UInt8 = motionSync ? 0x01 : 0x00
+        let msChk = UInt8((0x55 - Int(ms)) & 0xFF)
+        let idle = max(1, idleLightsOffUnits)
+        let idleChk = UInt8((0x55 - Int(idle)) & 0xFF)
+        let ang: UInt8 = angleSnapping ? 0x01 : 0x00
+        let angChk = UInt8((0x55 - Int(ang)) & 0xFF)
+        let rip: UInt8 = rippleControl ? 0x01 : 0x00
+        let ripChk = UInt8((0x55 - Int(rip)) & 0xFF)
+        let mov: UInt8 = moveOffLed ? 0x01 : 0x00
+        let movChk = UInt8((0x55 - Int(mov)) & 0xFF)
+        let slp = max(1, sensorSleepUnits)
+        let slpChk = UInt8((0x55 - Int(slp)) & 0xFF)
+        let pwr: UInt8 = powerModeHP ? 0x01 : 0x00
+        let pwrChk = UInt8((0x55 - Int(pwr)) & 0xFF)
+
+        records.append((NoirProtocol.FlashOffset.keyDebounce.rawValue, [deb, debChk]))
+        records.append((NoirProtocol.FlashOffset.motionSync.rawValue, [ms, msChk]))
+        records.append((NoirProtocol.FlashOffset.allLedOffTime.rawValue, [idle, idleChk]))
+        records.append((NoirProtocol.FlashOffset.angleSnapping.rawValue, [ang, angChk]))
+        records.append((NoirProtocol.FlashOffset.rippleControl.rawValue, [rip, ripChk]))
+        records.append((NoirProtocol.FlashOffset.moveOffLed.rawValue, [mov, movChk]))
+        records.append((NoirProtocol.FlashOffset.sensorSleepTime.rawValue, [slp, slpChk]))
+        records.append((NoirProtocol.FlashOffset.sensorPowerMode.rawValue, [pwr, pwrChk]))
+
+        return records
+    }
+
+    public func matchesCoreHardwareSettings(_ other: MouseConfig) -> Bool {
+        pollingRate == other.pollingRate &&
+        maxDpiStages == other.maxDpiStages &&
+        activeDpiStage == other.activeDpiStage &&
+        lodMm == other.lodMm &&
+        debounceMs == other.debounceMs &&
+        motionSync == other.motionSync &&
+        angleSnapping == other.angleSnapping &&
+        rippleControl == other.rippleControl &&
+        powerModeHP == other.powerModeHP &&
+        idleLightsOffUnits == other.idleLightsOffUnits &&
+        moveOffLed == other.moveOffLed &&
+        sensorSleepUnits == other.sensorSleepUnits &&
+        (0..<8).allSatisfy { idx in
+            let a = idx < dpiStages.count ? dpiStages[idx] : nil
+            let b = idx < other.dpiStages.count ? other.dpiStages[idx] : nil
+            return a?.dpi == b?.dpi && a?.color == b?.color
+        } &&
+        dpiLed == other.dpiLed &&
+        keys == other.keys
+    }
+}
+
+public struct HostProfilesData: Sendable, Hashable, Codable {
+    public var activeProfile: UInt8 // 0...3
+    public var customizedProfiles: [Int: MouseConfig]
+
+    public init(activeProfile: UInt8 = 0, customizedProfiles: [Int: MouseConfig] = [:]) {
+        self.activeProfile = min(3, activeProfile)
+        self.customizedProfiles = customizedProfiles
+    }
 }
 
 public struct BatteryInfo: Sendable, Hashable, Codable {

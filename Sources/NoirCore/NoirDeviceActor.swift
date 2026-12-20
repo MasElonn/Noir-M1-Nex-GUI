@@ -311,6 +311,18 @@ public actor NoirDeviceActor {
         }
     }
 
+    public func applyConfig(_ config: MouseConfig) async throws {
+        try await performExclusive {
+            let currentBytes = try await readFlashInternal(address: 0x0000, count: 192)
+            let currentConfig = try? MouseConfig.parse(fromFlash: currentBytes)
+            let slices = config.encodeFlashSlices(differingFrom: currentConfig)
+            for slice in slices {
+                try await writeFlashChunkInternal(address: slice.address, data: slice.data)
+                try? await Task.sleep(for: .milliseconds(4))
+            }
+        }
+    }
+
     public func readCurrentDpiStage() async throws -> UInt8 {
         try await performExclusive {
             let bytes = try await readFlashInternal(address: NoirProtocol.FlashOffset.currentDpi.rawValue, count: 2)
