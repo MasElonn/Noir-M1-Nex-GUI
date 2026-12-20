@@ -106,6 +106,24 @@ struct Mouse3DPanel: View {
                             }
                             .padding(3)
                             .noirLiquidGlass(in: Capsule(), interactive: true)
+
+                            Button {
+                                cameraPreset = .perspective
+                                presetTrigger &+= 1
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                    Text("Reset")
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+                            .noirLiquidGlass(in: Capsule(), interactive: true)
+                            .help("Reset 3D mouse position")
                         }
                     }
                 }
@@ -230,6 +248,7 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         }
 
         scnView.setPreset(cameraPreset, animated: false)
+        scnView.setHasSelection(selectedPart != nil)
         context.coordinator.lastPresetTrigger = presetTrigger
         context.coordinator.lastFinish = finish
 
@@ -242,10 +261,11 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         scnView.onHoverPart = onHoverPart
         scnView.onSelectPart = onSelectPart
         scnView.setIdleSpinEnabled(!reduceMotion)
+        scnView.setHasSelection(selectedPart != nil)
         scnView.isPlaying = !reduceMotion
 
         if context.coordinator.lastPresetTrigger != presetTrigger {
-            scnView.setPreset(cameraPreset, animated: true)
+            scnView.setPreset(cameraPreset, animated: !reduceMotion)
             context.coordinator.lastPresetTrigger = presetTrigger
         }
 
@@ -290,7 +310,10 @@ private final class OrbitState: @unchecked Sendable {
     var yaw: Float = -2.42
     var pitch: Float = 0.52
     var distance: Float = 0.195
+    var activePreset: CameraPreset = .perspective
     var isDragging: Bool = false
+    var isHovering: Bool = false
+    var hasSelection: Bool = false
     var idleSpinEnabled: Bool = true
     var lastInteractionTime: TimeInterval = CACurrentMediaTime()
     var lastRenderTime: TimeInterval?
@@ -347,6 +370,10 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
         orbit.withLock { $0.idleSpinEnabled = enabled }
     }
 
+    func setHasSelection(_ hasSelection: Bool) {
+        orbit.withLock { $0.hasSelection = hasSelection }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = trackingAreaRef {
@@ -368,9 +395,11 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
             let target: (Float, Float, Float) = switch preset {
             case .perspective: (-2.42, 0.52, 0.195)
             case .top: (0.0, 1.46, 0.195)
+            case .front: (-Float.pi, 0.32, 0.185)
             case .side: (-Float.pi / 2.0, 0.11, 0.19)
             case .rear: (0.39, 0.50, 0.185)
             }
+            state.activePreset = preset
             state.homeYaw = target.0
             state.homePitch = target.1
             state.homeDistance = target.2
@@ -388,7 +417,10 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
         let update: (SCNNode, SCNVector3)? = orbit.withLock { state in
             defer { state.lastRenderTime = time }
             guard state.idleSpinEnabled,
+                  state.activePreset == .perspective,
                   !state.isDragging,
+                  !state.isHovering,
+                  !state.hasSelection,
                   (now - state.lastInteractionTime) >= state.idleDelay,
                   let prev = state.lastRenderTime,
                   let cam = state.cameraNode
@@ -417,14 +449,25 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
         }
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        orbit.withLock { $0.isHovering = true }
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        orbit.withLock { $0.isHovering = true }
         let loc = convert(event.locationInWindow, from: nil)
         onHoverPart?(hitPart(at: loc))
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        let now = CACurrentMediaTime()
+        orbit.withLock { state in
+            state.isHovering = false
+            state.lastInteractionTime = now
+        }
         onHoverPart?(nil)
     }
 

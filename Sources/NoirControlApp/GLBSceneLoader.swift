@@ -68,6 +68,7 @@ enum Mouse3DPart: String, CaseIterable, Identifiable {
 enum CameraPreset: String, CaseIterable, Identifiable {
     case perspective = "3/4"
     case top = "Top"
+    case front = "Front"
     case side = "Side"
     case rear = "Logo"
 
