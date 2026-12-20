@@ -37,10 +37,10 @@
 
 ## Quick Start
 
-1. Open a terminal in `noir-swift`:
+1. Open a terminal in `Noir-M1-Nex-GUI`:
 
 ```zsh
-cd noir-swift
+cd Noir-M1-Nex-GUI
 ```
 
 2. Run the app directly via Swift Package Manager:
