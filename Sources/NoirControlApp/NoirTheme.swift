@@ -22,6 +22,97 @@ enum NoirTheme {
     static let success = Color(nsColor: .systemGreen)
     static let warning = Color(nsColor: .systemOrange)
     static let danger = Color(nsColor: .systemRed)
+
+    static let inputMonitoringSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    )
+
+    static func batterySymbol(for level: UInt8) -> String {
+        switch level {
+        case 0...15: return "battery.0"
+        case 16...35: return "battery.25"
+        case 36...65: return "battery.50"
+        case 66...89: return "battery.75"
+        default: return "battery.100"
+        }
+    }
+
+    static let menuBarConnectedIcon: NSImage = makeMenuBarIcon(alpha: 1.0)
+    static let menuBarOfflineIcon: NSImage = makeMenuBarIcon(alpha: 0.5)
+
+    private static func makeMenuBarIcon(alpha: CGFloat) -> NSImage {
+        let targetSize = NSSize(width: 16, height: 16)
+        let logoURL = Bundle.main.url(forResource: "noir-logo", withExtension: "png")
+            ?? Bundle.module.url(forResource: "noir-logo", withExtension: "png")
+
+        if let logoURL,
+           let srcImage = NSImage(contentsOf: logoURL),
+           let srcRep = srcImage.representations.compactMap({ $0 as? NSBitmapImageRep }).first {
+            let w = srcRep.pixelsWide
+            let h = srcRep.pixelsHigh
+            if let tmplRep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: w,
+                pixelsHigh: h,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) {
+                for y in 0..<h {
+                    for x in 0..<w {
+                        guard let c = srcRep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                        let lum = 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent
+                        let cutoutMask = max(0.0, min(1.0, (lum - 0.32) / 0.38))
+                        let outAlpha = c.alphaComponent * (1.0 - cutoutMask) * alpha
+                        tmplRep.setColor(
+                            NSColor(calibratedRed: 0, green: 0, blue: 0, alpha: outAlpha),
+                            atX: x,
+                            y: y
+                        )
+                    }
+                }
+                let image = NSImage(size: targetSize)
+                image.addRepresentation(tmplRep)
+                image.isTemplate = true
+                return image
+            }
+        }
+
+        // Vector fallback matching the Noir Gear rounded-squircle + negative-space N cutout
+        let image = NSImage(size: targetSize, flipped: true) { rect in
+            NSGraphicsContext.current?.saveGraphicsState()
+            let outer = NSBezierPath(roundedRect: rect, xRadius: rect.width * 0.26, yRadius: rect.height * 0.26)
+            outer.windingRule = .evenOdd
+
+            let insetRect = rect.insetBy(dx: rect.width * 0.29, dy: rect.height * 0.27)
+            let gap = insetRect.width * 0.20
+
+            let topRight = NSBezierPath()
+            topRight.move(to: NSPoint(x: insetRect.minX + gap, y: insetRect.minY))
+            topRight.line(to: NSPoint(x: insetRect.maxX, y: insetRect.minY))
+            topRight.line(to: NSPoint(x: insetRect.maxX, y: insetRect.maxY - gap))
+            topRight.close()
+            outer.append(topRight)
+
+            let bottomLeft = NSBezierPath()
+            bottomLeft.move(to: NSPoint(x: insetRect.minX, y: insetRect.minY + gap))
+            bottomLeft.line(to: NSPoint(x: insetRect.minX, y: insetRect.maxY))
+            bottomLeft.line(to: NSPoint(x: insetRect.maxX - gap, y: insetRect.maxY))
+            bottomLeft.close()
+            outer.append(bottomLeft)
+
+            NSColor.black.withAlphaComponent(alpha).setFill()
+            outer.fill()
+            NSGraphicsContext.current?.restoreGraphicsState()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
 }
 
 struct VisualEffectView: NSViewRepresentable {
@@ -271,6 +362,7 @@ struct NoirPillOption<Value: Hashable>: Identifiable {
 struct NoirSegmentedBar<Value: Hashable>: View {
     let options: [NoirPillOption<Value>]
     @Binding var selection: Value
+    var compact: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var segNS
@@ -289,12 +381,12 @@ struct NoirSegmentedBar<Value: Hashable>: View {
                     }
                 } label: {
                     Text(option.label)
-                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        .font(.system(size: compact ? 11 : 12, weight: isSelected ? .semibold : .regular))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? .primary : .secondary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .padding(.horizontal, 8)
+                        .padding(.vertical, compact ? 4 : 5)
+                        .padding(.horizontal, compact ? 4 : 8)
                         .background {
                             if isSelected {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)

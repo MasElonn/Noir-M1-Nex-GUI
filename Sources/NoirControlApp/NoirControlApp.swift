@@ -26,15 +26,28 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor
+final class NoirAppDelegate: NSObject, NSApplicationDelegate {
+    let store = DeviceStore()
+    lazy var menuBarController = MenuBarController(store: store)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        menuBarController.start()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            menuBarController.reopenMainWindowIfNeeded()
+        }
+        return true
+    }
+}
+
 @main
 struct NoirControlApp: App {
-    @State private var store = DeviceStore()
+    @NSApplicationDelegateAdaptor(NoirAppDelegate.self) private var appDelegate
     @State private var showingPacketInspector = false
-    @AppStorage("noir.appearanceMode") private var appearanceRaw: String = AppAppearanceMode.dark.rawValue
-
-    private var appearanceMode: AppAppearanceMode {
-        AppAppearanceMode(rawValue: appearanceRaw) ?? .dark
-    }
+    @AppStorage("noir.appearanceMode") private var appearanceMode: AppAppearanceMode = .dark
 
     init() {
         // Ensure SwiftPM-launched binary behaves as a regular foreground GUI app
@@ -42,14 +55,14 @@ struct NoirControlApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Noir M1-Nex") {
+        Window("Noir M1-Nex", id: "main") {
             ContentView(
-                store: store,
+                store: appDelegate.store,
                 showingPacketInspector: $showingPacketInspector,
-                appearanceMode: Binding(
-                    get: { appearanceMode },
-                    set: { appearanceRaw = $0.rawValue }
-                )
+                appearanceMode: $appearanceMode,
+                onWindowAvailable: { window in
+                    appDelegate.menuBarController.attachMainWindow(window)
+                }
             )
             .tint(NoirTheme.monoTint)
             .preferredColorScheme(appearanceMode.colorScheme)
@@ -61,10 +74,10 @@ struct NoirControlApp: App {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .toolbar) {
                 Button("Sync From Mouse") {
-                    Task { await store.refreshAll() }
+                    Task { await appDelegate.store.refreshAll() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!store.connected || store.isSyncing || store.exclusiveOperation != nil)
+                .disabled(!appDelegate.store.connected || appDelegate.store.isSyncing || appDelegate.store.exclusiveOperation != nil)
 
                 Button("Toggle Packet Inspector") {
                     showingPacketInspector.toggle()

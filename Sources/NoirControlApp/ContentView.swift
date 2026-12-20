@@ -9,6 +9,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case buttonMapping = "Buttons"
     case shortcutsMacros = "Shortcuts & Macros"
     case maintenance = "Maintenance"
+    case menuBar = "Menu Bar"
 
     var id: String { rawValue }
 
@@ -20,6 +21,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .buttonMapping: return "square.grid.2x2"
         case .shortcutsMacros: return "command"
         case .maintenance: return "wrench.and.screwdriver"
+        case .menuBar: return "menubar.rectangle"
         }
     }
 }
@@ -28,6 +30,7 @@ struct ContentView: View {
     let store: DeviceStore
     @Binding var showingPacketInspector: Bool
     @Binding var appearanceMode: AppAppearanceMode
+    let onWindowAvailable: (NSWindow) -> Void
     @State private var selection: SidebarSection? = .overview
     @State private var hasCompletedInitialLaunch = false
 
@@ -150,6 +153,7 @@ struct ContentView: View {
                     }
                 }
         }
+        .background(MainWindowAccessor(onWindowAvailable: onWindowAvailable))
         .sheet(isPresented: $showingPacketInspector) {
             PacketInspectorSheet(store: store)
                 .preferredColorScheme(appearanceMode.colorScheme)
@@ -157,9 +161,15 @@ struct ContentView: View {
         .task {
             // Let the main window order front and finish appearing before triggering macOS TCC Input Monitoring prompt.
             NSApplication.shared.activate(ignoringOtherApps: true)
-            try? await Task.sleep(for: .milliseconds(450))
-            hasCompletedInitialLaunch = true
-            await store.connect()
+            if !hasCompletedInitialLaunch {
+                try? await Task.sleep(for: .milliseconds(450))
+                hasCompletedInitialLaunch = true
+            }
+            if !store.connected && !store.isSyncing {
+                await store.connect()
+            } else if store.connected && !store.isSyncing && store.exclusiveOperation == nil {
+                await store.syncCurrentDpiOnActivate()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard hasCompletedInitialLaunch else { return }
@@ -211,15 +221,35 @@ struct ContentView: View {
             Divider()
 
             HStack(spacing: 8) {
-                Picker("Appearance", selection: $appearanceMode) {
+                HStack(spacing: 2) {
                     ForEach(AppAppearanceMode.allCases) { mode in
-                        Image(systemName: mode.icon)
-                            .tag(mode)
-                            .help(mode.rawValue)
+                        let isSelected = mode == appearanceMode
+                        Button {
+                            appearanceMode = mode
+                        } label: {
+                            Image(systemName: mode.icon)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.85))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .strokeBorder(NoirTheme.border, lineWidth: 0.75)
+                                            )
+                                    }
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(mode.rawValue)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                .padding(3)
+                .background(NoirTheme.controlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .frame(width: 96)
 
                 Spacer()
@@ -250,14 +280,16 @@ struct ContentView: View {
 
     @ViewBuilder
     private var detailContent: some View {
-        if !store.connected && store.needsInputMonitoringPermission {
+        if selection == .menuBar {
+            MenuBarSettingsView()
+        } else if !store.connected && store.needsInputMonitoringPermission {
             emptyStateView(
                 icon: "hand.raised",
                 title: "Input Monitoring Required",
                 description: "Enable Noir Control in System Settings → Privacy & Security → Input Monitoring, then retry.",
                 primaryTitle: "Open Settings",
                 primaryAction: {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+                    if let url = NoirTheme.inputMonitoringSettingsURL {
                         NSWorkspace.shared.open(url)
                     }
                 },
@@ -303,6 +335,8 @@ struct ContentView: View {
                 ShortcutsMacrosView(store: store)
             case .maintenance:
                 MaintenanceView(store: store, showingPacketInspector: $showingPacketInspector)
+            case .menuBar:
+                MenuBarSettingsView()
             }
         }
     }
@@ -359,7 +393,7 @@ struct ContentView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             } else {
-                Image(systemName: store.status.battery.isCharging ? "battery.100.bolt" : batterySymbol(level: store.status.battery.level))
+                Image(systemName: store.status.battery.isCharging ? "battery.100.bolt" : NoirTheme.batterySymbol(for: store.status.battery.level))
                     .font(.system(size: 11.5))
                     .foregroundStyle(store.status.battery.isCharging ? NoirTheme.success : (store.status.battery.level <= 15 ? NoirTheme.danger : .secondary))
                 Text("\(store.status.battery.level)%")
@@ -370,16 +404,6 @@ struct ContentView: View {
         }
         .padding(.horizontal, 4)
         .fixedSize()
-    }
-
-    private func batterySymbol(level: UInt8) -> String {
-        switch level {
-        case 0...15: return "battery.0"
-        case 16...35: return "battery.25"
-        case 36...65: return "battery.50"
-        case 66...89: return "battery.75"
-        default: return "battery.100"
-        }
     }
 
     private func errorBannerView(_ message: String) -> some View {
