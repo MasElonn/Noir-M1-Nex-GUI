@@ -51,13 +51,11 @@ struct NoirControlApp: App {
                     set: { appearanceRaw = $0.rawValue }
                 )
             )
-            .tint(NoirTheme.accent)
+            .tint(NoirTheme.monoTint)
             .preferredColorScheme(appearanceMode.colorScheme)
-            .frame(minWidth: 880, minHeight: 620)
-            .task {
-                await store.connect()
-            }
+            .frame(minWidth: 880, minHeight: 600)
         }
+        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1060, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {}

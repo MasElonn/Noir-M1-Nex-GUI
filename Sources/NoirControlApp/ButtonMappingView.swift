@@ -8,70 +8,61 @@ struct ButtonMappingView: View {
 
     var body: some View {
         NoirPageShell(
-            title: "Button Mapping",
-            subtitle: "Click any physical button on the 3D shell or select a slot below to customize its hardware binding."
+            title: "Buttons",
+            subtitle: "Click a button on the mouse or choose a slot below."
         ) {
             Mouse3DPanel(
                 store: store,
-                height: 270,
+                height: 260,
                 selectedButtonIndex: editingButtonIndex ?? hoveredButtonIndex,
                 interactiveButtons: true
             ) { btnIdx in
                 editingButtonIndex = btnIdx
             }
 
-            // Primary & Side Buttons
-            NoirCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    NoirSectionHeader(
-                        "Primary & Side Navigation",
-                        subtitle: "Core click switches and left-side thumb buttons (highlighted in 3D on hover)"
-                    )
+            // Primary & Side
+            NoirGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    NoirSectionHeader("Primary & Side")
 
                     LazyVGrid(
                         columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                        spacing: 10
+                        spacing: 8
                     ) {
                         ForEach([0, 1, 2, 3, 4], id: \.self) { idx in
-                            buttonCard(index: idx, name: primaryAndSideName(for: idx + 1))
+                            buttonRow(index: idx, name: primaryAndSideName(for: idx + 1))
                         }
                     }
                 }
             }
 
-            // Hardware & DPI Controls
-            NoirCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    NoirSectionHeader(
-                        "Top & Hardware Functions",
-                        subtitle: "DPI cycle switch and virtual onboard function slots"
-                    )
+            // Top & Functions
+            NoirGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    NoirSectionHeader("Top & Functions")
 
                     LazyVGrid(
                         columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                        spacing: 10
+                        spacing: 8
                     ) {
                         ForEach(5..<12, id: \.self) { idx in
-                            buttonCard(index: idx, name: extraName(for: idx + 1))
+                            buttonRow(index: idx, name: extraName(for: idx + 1))
                         }
                     }
                 }
             }
 
-            // Extended Programmable Slots
-            NoirCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    NoirSectionHeader(
-                        "Extended Programmable Slots",
-                        subtitle: "Slots 13–16 stored in the onboard keymap table"
-                    )
+            // Extended Slots
+            NoirGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    NoirSectionHeader("Extended Slots")
 
                     LazyVGrid(
                         columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                        spacing: 10
+                        spacing: 8
                     ) {
                         ForEach(12..<16, id: \.self) { idx in
-                            buttonCard(index: idx, name: extraName(for: idx + 1))
+                            buttonRow(index: idx, name: extraName(for: idx + 1))
                         }
                     }
                 }
@@ -89,12 +80,11 @@ struct ButtonMappingView: View {
         }
     }
 
-    private func buttonCard(index: Int, name: String) -> some View {
+    private func buttonRow(index: Int, name: String) -> some View {
         let binding = store.config.keys[index]
         let defaultAction = KeyBinding.defaultAction(forButton: binding.keyNum)
         let isModified = binding.action != defaultAction
         let isHovered = hoveredButtonIndex == index
-        let catColor = binding.action.categoryColor
 
         return HStack(spacing: 10) {
             NoirKeycapBadge(
@@ -103,20 +93,15 @@ struct ButtonMappingView: View {
                 compact: true
             )
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
 
-                HStack(spacing: 5) {
-                    Image(systemName: binding.action.categoryIcon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(catColor)
-                    Text(binding.action.summary(buttonNumber: index + 1))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(isModified ? catColor : .secondary)
-                        .lineLimit(1)
-                }
+                Text(binding.action.summary(buttonNumber: index + 1))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isModified ? NoirTheme.accent : .secondary)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 4)
@@ -126,10 +111,8 @@ struct ButtonMappingView: View {
                     Task { await store.resetKeyBinding(keyIndex: index) }
                 } label: {
                     Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(NoirTheme.controlFill, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("Reset to default")
@@ -141,15 +124,17 @@ struct ButtonMappingView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(isHovered ? NoirTheme.cardElevated : NoirTheme.controlFill.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isHovered ? NoirTheme.controlFill : Color.clear)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    isHovered ? NoirTheme.accent.opacity(0.75) : (isModified ? catColor.opacity(0.35) : NoirTheme.border),
-                    lineWidth: isHovered ? 1.4 : 1
+                    isHovered ? NoirTheme.accent.opacity(0.6) : NoirTheme.border,
+                    lineWidth: 1
                 )
         )
         .onHover { hovering in
@@ -167,22 +152,22 @@ struct ButtonMappingView: View {
         case 1: return "Left Click"
         case 2: return "Right Click"
         case 3: return "Middle Click"
-        case 4: return "Back (Side 1)"
-        case 5: return "Forward (Side 2)"
+        case 4: return "Back"
+        case 5: return "Forward"
         default: return "Button \(num)"
         }
     }
 
     private func extraName(for num: Int) -> String {
         switch num {
-        case 6: return "DPI Loop"
+        case 6: return "DPI Cycle"
         case 7: return "DPI Up"
         case 8: return "DPI Down"
         case 9: return "Polling Rate Switch"
-        case 10: return "RGB Lamp Toggle"
-        case 11: return "DPI Lock / Sniper"
+        case 10: return "Light Toggle"
+        case 11: return "DPI Lock"
         case 12: return "Fire Key"
-        default: return "Programmable Slot \(num)"
+        default: return "Slot \(num)"
         }
     }
 }
@@ -199,10 +184,10 @@ private enum KeyActionCategory: String, CaseIterable, Identifiable {
     case scrollV = "Vertical Scroll"
     case fire = "Fire / Burst"
     case shortcut = "Shortcut Slot"
-    case media = "Media / Consumer Key"
+    case media = "Media Key"
     case macro = "Macro Slot"
     case pollingRate = "Polling Rate Switch"
-    case rgbLamp = "RGB Lamp Toggle"
+    case rgbLamp = "DPI Light Toggle"
     case profileSwitch = "Profile Switch"
     case dpiLock = "DPI Lock (Sniper)"
     case disabled = "Disabled"
@@ -212,16 +197,16 @@ private enum KeyActionCategory: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .mouse: return "computermouse.fill"
+        case .mouse: return "computermouse"
         case .dpi, .dpiLock: return "scope"
         case .scrollH, .scrollV: return "arrow.up.arrow.down"
-        case .fire: return "bolt.fill"
+        case .fire: return "bolt"
         case .shortcut: return "command"
-        case .media: return "play.circle.fill"
+        case .media: return "play.circle"
         case .macro: return "list.bullet.rectangle"
         case .pollingRate: return "gauge.with.needle"
-        case .rgbLamp: return "lightbulb.fill"
-        case .profileSwitch: return "square.stack.3d.up.fill"
+        case .rgbLamp: return "lightbulb"
+        case .profileSwitch: return "square.stack.3d.up"
         case .disabled: return "nosign"
         case .custom: return "wrench.adjustable"
         }
@@ -242,7 +227,7 @@ struct KeyActionEditorSheet: View {
     @State private var mediaCode: UInt16 = 0x00CD
     @State private var macroSlot: Int = 1
     @State private var macroRepeat: Int = 1
-    @State private var lampParam: UInt8 = 0x04
+    @State private var lampParam: UInt8 = 0x00
     @State private var dpiLockValue: UInt32 = 800
     @State private var rawType: UInt8 = 0
     @State private var rawP1: UInt8 = 0
@@ -302,27 +287,25 @@ struct KeyActionEditorSheet: View {
         let previewAction = buildAction()
 
         VStack(spacing: 0) {
-            // Sheet Header
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 NoirKeycapBadge(label: "B\(buttonIndex + 1)", highlighted: true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Configure Button \(buttonIndex + 1)")
-                        .font(.system(size: 16, weight: .bold))
-                    Text("Preview: \(previewAction.summary(buttonNumber: buttonIndex + 1))")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(previewAction.categoryColor)
+                    Text("Button \(buttonIndex + 1)")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(previewAction.summary(buttonNumber: buttonIndex + 1))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
             }
-            .padding(18)
-            .background(NoirTheme.cardElevated)
+            .padding(16)
+            .background(NoirTheme.surface)
 
-            NoirHairlineDivider()
+            Divider()
 
-            // Two-Pane Category + Parameter Body
             HStack(spacing: 0) {
                 ScrollView {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2) {
                         ForEach(KeyActionCategory.allCases) { cat in
                             if cat != .custom || category == .custom {
                                 let selected = category == cat
@@ -331,19 +314,19 @@ struct KeyActionEditorSheet: View {
                                 } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: cat.icon)
-                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .font(.system(size: 12))
                                             .frame(width: 16)
-                                            .foregroundStyle(selected ? Color.white : NoirTheme.accent)
+                                            .foregroundStyle(selected ? NoirTheme.onAccent : .secondary)
                                         Text(cat.rawValue)
-                                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                            .font(.system(size: 12.5, weight: selected ? .medium : .regular))
                                         Spacer()
                                     }
-                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                                    .foregroundStyle(selected ? NoirTheme.onAccent : Color.primary)
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
+                                    .padding(.vertical, 6)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(selected ? NoirTheme.accent : Color.clear)
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(selected ? Color.primary : Color.clear)
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -352,31 +335,28 @@ struct KeyActionEditorSheet: View {
                     }
                     .padding(10)
                 }
-                .frame(width: 210)
-                .background(NoirTheme.sidebar)
+                .frame(width: 200)
 
-                Rectangle()
-                    .fill(NoirTheme.border)
-                    .frame(width: 1)
+                Divider()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text(category.rawValue)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
 
-                        NoirCard(padding: 14, cornerRadius: 12) {
-                            VStack(alignment: .leading, spacing: 12) {
+                        NoirGroup {
+                            VStack(alignment: .leading, spacing: 10) {
                                 parameterEditor
                             }
                         }
                     }
-                    .padding(20)
+                    .padding(18)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(NoirTheme.canvas)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
 
-            NoirHairlineDivider()
+            Divider()
 
             HStack {
                 Button("Cancel") {
@@ -386,7 +366,7 @@ struct KeyActionEditorSheet: View {
 
                 Spacer()
 
-                Button("Apply Mapping") {
+                Button("Apply") {
                     let chosen = buildAction()
                     dismiss()
                     Task { await store.setKeyBinding(keyIndex: buttonIndex, action: chosen) }
@@ -394,44 +374,42 @@ struct KeyActionEditorSheet: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
-            .padding(16)
-            .background(NoirTheme.cardElevated)
+            .padding(14)
+            .background(NoirTheme.surface)
         }
-        .frame(width: 600, height: 420)
+        .frame(width: 580, height: 400)
     }
 
     @ViewBuilder
     private var parameterEditor: some View {
         switch category {
         case .mouse:
-            Picker("Mouse Function", selection: $mouseButton) {
+            Picker("Function", selection: $mouseButton) {
                 ForEach(MouseButtonCode.allCases) { btn in
                     Text(btn.label).tag(btn)
                 }
             }
         case .dpi:
-            Picker("DPI Function", selection: $dpiAction) {
+            Picker("DPI Action", selection: $dpiAction) {
                 ForEach(DpiKeyAction.allCases) { act in
                     Text(act.label).tag(act)
                 }
             }
         case .scrollH:
-            NoirSegmentedPillBar(
+            NoirSegmentedBar(
                 options: [
                     NoirPillOption(value: ScrollDirection.left, label: "Scroll Left"),
                     NoirPillOption(value: ScrollDirection.right, label: "Scroll Right"),
                 ],
-                selection: $scrollDir,
-                compact: true
+                selection: $scrollDir
             )
         case .scrollV:
-            NoirSegmentedPillBar(
+            NoirSegmentedBar(
                 options: [
                     NoirPillOption(value: ScrollDirection.up, label: "Scroll Up"),
                     NoirPillOption(value: ScrollDirection.down, label: "Scroll Down"),
                 ],
-                selection: $scrollDir,
-                compact: true
+                selection: $scrollDir
             )
         case .fire:
             Stepper(value: $fireInterval, in: 10...255, step: 5) {
@@ -448,11 +426,11 @@ struct KeyActionEditorSheet: View {
             }
         case .shortcut:
             LabeledContent("Assigned Slot") {
-                Text("Shortcut Slot \(buttonIndex + 1) (\(store.shortcuts[buttonIndex].combo))")
+                Text("Slot \(buttonIndex + 1) (\(store.shortcuts[buttonIndex].combo))")
                     .foregroundStyle(.secondary)
             }
         case .media:
-            Picker("Media / Consumer Key", selection: $mediaCode) {
+            Picker("Media Key", selection: $mediaCode) {
                 if !HIDKeyTables.mediaCodes.contains(where: { $0.code == mediaCode }) {
                     Text(String(format: "Custom (0x%04X)", mediaCode)).tag(mediaCode)
                 }
@@ -475,27 +453,29 @@ struct KeyActionEditorSheet: View {
                 }
             }
         case .rgbLamp:
-            Picker("Lighting Target", selection: $lampParam) {
-                Text("All Lights On/Off").tag(UInt8(0x00))
-                Text("Light Strip On/Off").tag(UInt8(0x03))
-                Text("Cycle Light Effects").tag(UInt8(0x04))
+            Picker("Action", selection: $lampParam) {
+                Text("DPI Light On/Off").tag(UInt8(0x00))
+                Text("Cycle Light Mode").tag(UInt8(0x04))
+                if lampParam != 0x00 && lampParam != 0x04 {
+                    Text(String(format: "Custom (0x%02X)", lampParam)).tag(lampParam)
+                }
             }
         case .dpiLock:
-            Picker("Locked Sensitivity", selection: $dpiLockValue) {
+            Picker("Locked DPI", selection: $dpiLockValue) {
                 ForEach(NoirProtocol.dpiTable, id: \.dpi) { entry in
                     Text("\(entry.dpi) DPI").tag(entry.dpi)
                 }
             }
         case .pollingRate:
-            Text("Cycles onboard polling rates directly on the mouse.")
+            Text("Cycles onboard polling rates.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         case .profileSwitch:
-            Text("Cycles onboard flash profiles (Profile 1 through Profile 4).")
+            Text("Cycles onboard profiles (1 through 4).")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         case .disabled:
-            Text("Disables physical input events for this button.")
+            Text("Disables this button.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         case .custom:

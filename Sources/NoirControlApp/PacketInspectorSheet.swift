@@ -4,8 +4,8 @@ import NoirCore
 
 private enum PacketFilter: String, CaseIterable, Identifiable {
     case all = "All"
-    case tx = "TX Out"
-    case rx = "RX In"
+    case tx = "TX"
+    case rx = "RX"
 
     var id: String { rawValue }
 }
@@ -26,22 +26,12 @@ struct PacketInspectorSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(NoirTheme.accentGlow)
-                        .frame(width: 38, height: 38)
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(NoirTheme.accent)
-                }
-
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("HID Packet Inspector")
-                        .font(.system(size: 16, weight: .bold))
-                    Text("\(store.packetLog.count) captured 17-byte Report 0x08 frames")
-                        .font(.system(size: 12))
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("\(store.packetLog.count) frames")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
@@ -54,7 +44,7 @@ struct PacketInspectorSheet: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 190)
+                .frame(width: 150)
 
                 Button("Copy") {
                     let dump = filteredEntries.map { entry in
@@ -78,45 +68,34 @@ struct PacketInspectorSheet: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.cancelAction)
             }
-            .padding(18)
-            .background(NoirTheme.cardElevated)
+            .padding(16)
+            .background(NoirTheme.surface)
 
-            NoirHairlineDivider()
+            Divider()
 
             if filteredEntries.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.secondary)
+                VStack(spacing: 8) {
                     Text("No Packets Captured")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("Connect the mouse or adjust a setting to inspect live HID traffic.")
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 14, weight: .medium))
+                    Text("Connect the mouse or change a setting to capture HID traffic.")
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(NoirTheme.canvas)
+                .background(Color(nsColor: .windowBackgroundColor))
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 4) {
                         ForEach(filteredEntries) { entry in
-                            HStack(spacing: 12) {
+                            HStack(spacing: 10) {
                                 Text(entry.direction.rawValue)
-                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(entry.direction == .tx ? NoirTheme.accent : NoirTheme.success)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        (entry.direction == .tx ? NoirTheme.accent : NoirTheme.success).opacity(0.14),
-                                        in: Capsule()
-                                    )
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(entry.direction == .tx ? NoirTheme.accent : .secondary)
+                                    .frame(width: 24, alignment: .leading)
 
                                 Text(String(format: "0x%02X", entry.command))
-                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(NoirTheme.controlFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
 
                                 Text(entry.hexString)
                                     .font(.system(size: 11.5, design: .monospaced))
@@ -131,21 +110,16 @@ struct PacketInspectorSheet: View {
                                         .lineLimit(1)
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(NoirTheme.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(NoirTheme.border, lineWidth: 1)
-                            )
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(NoirTheme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                     }
-                    .padding(16)
+                    .padding(14)
                 }
-                .background(NoirTheme.canvas)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
         }
-        .frame(width: 780, height: 500)
+        .frame(width: 760, height: 480)
     }
 }

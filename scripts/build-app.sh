@@ -34,6 +34,11 @@ if [[ -f "${GLB_RESOURCE}" ]]; then
     cp "${GLB_RESOURCE}" "${RESOURCES_DIR}/noir-m1-nex.glb"
 fi
 
+LOGO_RESOURCE="${PACKAGE_DIR}/Sources/NoirControlApp/Resources/noir-logo.png"
+if [[ -f "${LOGO_RESOURCE}" ]]; then
+    cp "${LOGO_RESOURCE}" "${RESOURCES_DIR}/noir-logo.png"
+fi
+
 BIN_DIR="$(dirname "${BIN_PATH}")"
 for BUNDLE_PATH in "${BIN_DIR}"/*.bundle; do
     if [[ -e "${BUNDLE_PATH}" ]]; then

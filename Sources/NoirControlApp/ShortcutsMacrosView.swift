@@ -14,60 +14,21 @@ struct ShortcutsMacrosView: View {
     @State private var selectedPrimaryKey: String = "c"
 
     var body: some View {
-        NoirPageShell(
-            title: "Shortcuts & Macros",
-            subtitle: "Program multi-key combinations and inspect or import 16-slot hardware macros."
-        ) {
-            // Shortcut Composer Card
-            NoirCard {
-                VStack(alignment: .leading, spacing: 14) {
-                    NoirSectionHeader(
-                        "Program Onboard Shortcut",
-                        subtitle: "Hardware supports up to 3 simultaneous keys (2 modifiers + 1 primary key)"
-                    ) {
-                        Picker("Target Slot", selection: $selectedShortcutSlot) {
+        NoirPageShell(title: "Shortcuts & Macros") {
+            // Shortcut Composer
+            NoirGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    NoirSectionHeader("Program Shortcut", subtitle: "Up to 2 modifiers + 1 key") {
+                        Picker("Slot", selection: $selectedShortcutSlot) {
                             ForEach(1...16, id: \.self) { slot in
                                 Text("Slot \(slot)").tag(slot)
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 110)
+                        .frame(width: 100)
                     }
 
-                    // Keycap Preview Well
-                    HStack(spacing: 12) {
-                        HStack(spacing: 6) {
-                            let tokens = composedTokens
-                            ForEach(Array(tokens.enumerated()), id: \.offset) { idx, token in
-                                if idx > 0 {
-                                    Text("+")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                NoirKeycapBadge(
-                                    label: token,
-                                    highlighted: idx == tokens.count - 1
-                                )
-                            }
-                        }
-
-                        Spacer()
-
-                        Button("Apply to Slot \(selectedShortcutSlot)") {
-                            let combo = composedCombo
-                            Task { await store.setShortcut(slot: selectedShortcutSlot, combo: combo) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .padding(12)
-                    .background(NoirTheme.cardElevated, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(NoirTheme.border, lineWidth: 1)
-                    )
-
-                    // Modifiers + Primary Key + Presets
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         HStack(spacing: 6) {
                             modifierToggle("Ctrl", isOn: $useCtrl)
                             modifierToggle("Shift", isOn: $useShift)
@@ -75,27 +36,28 @@ struct ShortcutsMacrosView: View {
                             modifierToggle("Cmd", isOn: $useCmd)
                         }
 
+                        Picker("Key", selection: $selectedPrimaryKey) {
+                            ForEach(HIDKeyTables.keyboardEntries) { entry in
+                                Text(entry.label).tag(entry.key)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 130)
+
                         Spacer()
 
-                        HStack(spacing: 8) {
-                            Text("Key")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            Picker("Primary Key", selection: $selectedPrimaryKey) {
-                                ForEach(HIDKeyTables.keyboardEntries) { entry in
-                                    Text(entry.label).tag(entry.key)
-                                }
-                            }
-                            .labelsHidden()
-                            .frame(width: 140)
+                        Button("Apply (\(composedCombo))") {
+                            let combo = composedCombo
+                            Task { await store.setShortcut(slot: selectedShortcutSlot, combo: combo) }
                         }
+                        .buttonStyle(.borderedProminent)
                     }
 
                     NoirHairlineDivider()
 
                     HStack(spacing: 6) {
-                        Text("Quick Presets")
-                            .font(.system(size: 11.5, weight: .medium))
+                        Text("Presets")
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         Spacer()
                         ForEach(["Ctrl+C", "Ctrl+V", "Cmd+C", "Cmd+V", "Ctrl+Shift+Esc", "Alt+Tab"], id: \.self) { preset in
@@ -109,33 +71,26 @@ struct ShortcutsMacrosView: View {
                 }
             }
 
-            // Stored Shortcuts Grid (16 Slots)
-            NoirCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    NoirSectionHeader(
-                        "Stored Shortcuts (16 Slots)",
-                        subtitle: "Click any slot to target it in the composer above; bind via Button Mapping"
-                    )
+            // Stored Shortcuts (16 Slots)
+            NoirGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    NoirSectionHeader("Shortcuts (16 Slots)")
 
                     LazyVGrid(
                         columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                        spacing: 8
+                        spacing: 6
                     ) {
                         ForEach(store.shortcuts) { slot in
                             let isTarget = selectedShortcutSlot == slot.slot
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 Text("S\(slot.slot)")
-                                    .font(.system(size: 11, weight: .bold))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .monospacedDigit()
-                                    .foregroundStyle(isTarget ? .white : (slot.empty ? .secondary : NoirTheme.accent))
-                                    .frame(width: 28, height: 24)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(isTarget ? NoirTheme.accent : NoirTheme.controlFill)
-                                    )
+                                    .foregroundStyle(isTarget ? NoirTheme.accent : .secondary)
+                                    .frame(width: 26, alignment: .leading)
 
                                 Text(slot.decodeError ?? slot.combo)
-                                    .font(.system(size: 12, weight: slot.empty ? .regular : .semibold))
+                                    .font(.system(size: 12))
                                     .foregroundStyle(slot.decodeError != nil ? NoirTheme.danger : (slot.empty ? .secondary : .primary))
                                     .lineLimit(1)
 
@@ -146,27 +101,24 @@ struct ShortcutsMacrosView: View {
                                         Task { await store.clearShortcut(slot: slot.slot) }
                                     } label: {
                                         Image(systemName: "xmark")
-                                            .font(.system(size: 10, weight: .bold))
+                                            .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(.secondary)
-                                            .frame(width: 20, height: 20)
-                                            .background(NoirTheme.controlFill, in: Circle())
                                     }
                                     .buttonStyle(.plain)
                                     .help("Clear Slot \(slot.slot)")
                                 }
                             }
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(isTarget ? NoirTheme.cardElevated : NoirTheme.controlFill.opacity(0.45))
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(
-                                        isTarget ? NoirTheme.accent.opacity(0.7) : NoirTheme.border,
-                                        lineWidth: isTarget ? 1.3 : 1
-                                    )
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isTarget ? NoirTheme.controlFill : Color.clear)
                             )
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isTarget ? NoirTheme.accent.opacity(0.6) : NoirTheme.border, lineWidth: 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .onTapGesture {
                                 selectedShortcutSlot = slot.slot
                             }
@@ -175,33 +127,27 @@ struct ShortcutsMacrosView: View {
                 }
             }
 
-            // Onboard Hardware Macros
-            NoirCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    NoirSectionHeader(
-                        "Onboard Hardware Macros (16 Slots)",
-                        subtitle: "Import JSON sequences, export existing macros, or inspect recorded event timelines"
-                    )
+            // Onboard Macros
+            NoirGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    NoirSectionHeader("Macros (16 Slots)")
 
-                    VStack(spacing: 8) {
+                    VStack(spacing: 6) {
                         ForEach(store.macros) { macro in
                             let isInspected = store.inspectedMacro?.slot == macro.slot
-                            HStack(spacing: 12) {
+                            HStack(spacing: 10) {
                                 Text("M\(macro.slot)")
-                                    .font(.system(size: 11, weight: .bold))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .monospacedDigit()
-                                    .foregroundStyle(isInspected ? .white : (macro.empty ? .secondary : NoirTheme.accent))
-                                    .frame(width: 32, height: 26)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(isInspected ? NoirTheme.accent : NoirTheme.controlFill)
-                                    )
+                                    .foregroundStyle(isInspected ? NoirTheme.accent : .secondary)
+                                    .frame(width: 28, alignment: .leading)
 
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(macro.name)
-                                        .font(.system(size: 12.5, weight: macro.empty ? .regular : .semibold))
-                                        .foregroundStyle(macro.empty ? .secondary : .primary)
-                                    Text(macro.empty ? "Empty slot" : "\(macro.count) recorded events")
+                                Text(macro.name)
+                                    .font(.system(size: 12.5, weight: macro.empty ? .regular : .medium))
+                                    .foregroundStyle(macro.empty ? .secondary : .primary)
+
+                                if !macro.empty {
+                                    Text("· \(macro.count) events")
                                         .font(.system(size: 11))
                                         .monospacedDigit()
                                         .foregroundStyle(.secondary)
@@ -225,7 +171,7 @@ struct ShortcutsMacrosView: View {
                                     Button("Inspect") {
                                         Task { await store.inspectMacro(slot: macro.slot) }
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.bordered)
                                     .controlSize(.small)
 
                                     Button("Clear", role: .destructive) {
@@ -235,16 +181,15 @@ struct ShortcutsMacrosView: View {
                                     .controlSize(.small)
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(isInspected ? NoirTheme.cardElevated : NoirTheme.controlFill.opacity(0.45))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isInspected ? NoirTheme.controlFill : Color.clear)
+                            )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(
-                                        isInspected ? NoirTheme.accent.opacity(0.7) : NoirTheme.border,
-                                        lineWidth: 1
-                                    )
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isInspected ? NoirTheme.accent.opacity(0.6) : NoirTheme.border, lineWidth: 1)
                             )
                         }
                     }
@@ -253,39 +198,31 @@ struct ShortcutsMacrosView: View {
 
             // Inspected Macro Timeline
             if let detail = store.inspectedMacro {
-                NoirCard {
-                    VStack(alignment: .leading, spacing: 12) {
+                NoirGroup {
+                    VStack(alignment: .leading, spacing: 10) {
                         NoirSectionHeader(
-                            "Macro Timeline · Slot \(detail.slot): \(detail.name)",
-                            subtitle: "\(detail.events.count) hardware timing steps"
+                            "Macro Slot \(detail.slot): \(detail.name)",
+                            subtitle: "\(detail.events.count) events"
                         )
 
                         if detail.events.isEmpty {
-                            Text("No events recorded in this slot.")
-                                .font(.system(size: 12.5))
+                            Text("No events recorded.")
+                                .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         } else {
-                            let maxDelay = max(1, detail.events.map(\.delayMs).max() ?? 1)
-                            VStack(spacing: 6) {
+                            VStack(spacing: 4) {
                                 ForEach(detail.events) { ev in
-                                    let isDown = ev.state.rawValue.lowercased() == "down"
                                     HStack(spacing: 10) {
                                         Text("#\(ev.step)")
-                                            .font(.system(size: 11, weight: .semibold))
+                                            .font(.system(size: 11))
                                             .monospacedDigit()
                                             .foregroundStyle(.secondary)
-                                            .frame(width: 34, alignment: .leading)
+                                            .frame(width: 30, alignment: .leading)
 
                                         Text(ev.state.rawValue.uppercased())
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(isDown ? NoirTheme.accent : NoirTheme.info)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(
-                                                (isDown ? NoirTheme.accent : NoirTheme.info).opacity(0.14),
-                                                in: Capsule()
-                                            )
-                                            .frame(width: 56, alignment: .center)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 44, alignment: .leading)
 
                                         NoirKeycapBadge(label: ev.key, compact: true)
 
@@ -295,29 +232,15 @@ struct ShortcutsMacrosView: View {
 
                                         Spacer()
 
-                                        // Delay bar + ms value
-                                        HStack(spacing: 8) {
-                                            GeometryReader { geo in
-                                                let ratio = CGFloat(ev.delayMs) / CGFloat(maxDelay)
-                                                ZStack(alignment: .leading) {
-                                                    Capsule().fill(NoirTheme.controlFill)
-                                                    Capsule()
-                                                        .fill(NoirTheme.accent.opacity(0.75))
-                                                        .frame(width: max(4, geo.size.width * ratio))
-                                                }
-                                            }
-                                            .frame(width: 72, height: 5)
-
-                                            Text("\(ev.delayMs) ms")
-                                                .font(.system(size: 11.5, weight: .medium))
-                                                .monospacedDigit()
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 54, alignment: .trailing)
-                                        }
+                                        Text("\(ev.delayMs) ms")
+                                            .font(.system(size: 11.5))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(NoirTheme.cardElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .padding(.vertical, 3)
+                                    if ev.id != detail.events.last?.id {
+                                        Divider()
+                                    }
                                 }
                             }
                         }
@@ -332,17 +255,17 @@ struct ShortcutsMacrosView: View {
             isOn.wrappedValue.toggle()
         } label: {
             Text(title)
-                .font(.system(size: 12, weight: isOn.wrappedValue ? .semibold : .medium))
-                .foregroundStyle(isOn.wrappedValue ? Color.white : Color.primary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
+                .font(.system(size: 12, weight: isOn.wrappedValue ? .semibold : .regular))
+                .foregroundStyle(isOn.wrappedValue ? NoirTheme.onAccent : Color.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isOn.wrappedValue ? NoirTheme.accent : NoirTheme.controlFill)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isOn.wrappedValue ? Color.primary : NoirTheme.controlFill)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isOn.wrappedValue ? NoirTheme.accent : NoirTheme.border, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(isOn.wrappedValue ? Color.clear : NoirTheme.border, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)

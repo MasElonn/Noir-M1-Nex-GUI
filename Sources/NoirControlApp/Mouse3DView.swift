@@ -5,14 +5,15 @@ import NoirCore
 
 struct Mouse3DPanel: View {
     let store: DeviceStore
-    var height: CGFloat = 270
+    var height: CGFloat = 280
     var selectedButtonIndex: Int?
     var interactiveButtons: Bool = true
-    var darkStudio: Bool = false
     var onSelectButton: ((Int) -> Void)?
 
     @AppStorage("noir.mouseFinish") private var finishRaw: String = MouseFinish.white.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cameraPreset: CameraPreset = .perspective
+    @State private var presetTrigger: Int = 0
     @State private var hoveredPart: Mouse3DPart?
 
     private var finish: MouseFinish {
@@ -20,308 +21,129 @@ struct Mouse3DPanel: View {
     }
 
     private var needsAnimation: Bool {
-        let dpiAnim = store.config.dpiLed.enabled && store.config.dpiLed.mode == 2
-        let barAnim = store.config.ledBar.enabled && [1, 4, 5, 6].contains(store.config.ledBar.mode)
-        return dpiAnim || barAnim
-    }
-
-    private var activeStageIndex: Int {
-        Int(store.config.activeDpiStage)
+        store.config.dpiLed.enabled && store.config.dpiLed.mode == 2
     }
 
     private var activeStageColor: NoirCore.RGBColor {
-        let idx = activeStageIndex
+        let idx = Int(store.config.activeDpiStage)
         guard idx >= 0 && idx < store.config.dpiStages.count else {
             return NoirCore.RGBColor(r: 255, g: 255, b: 255)
         }
         return store.config.dpiStages[idx].color
     }
 
-    private var ledAuraColor: Color {
-        if store.config.ledBar.enabled && store.config.ledBar.mode == 2 {
-            return store.config.ledBar.color.swiftUIColor
-        }
-        return activeStageColor.swiftUIColor
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            // 3D Stage Canvas
-            ZStack {
-                studioBackdrop
-
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !needsAnimation)) { context in
-                    MouseSCNRepresentable(
-                        finish: finish,
-                        cameraPreset: cameraPreset,
-                        selectedPart: selectedButtonIndex.flatMap { Mouse3DPart.from(buttonIndex: $0) },
-                        hoveredPart: interactiveButtons ? hoveredPart : nil,
-                        dpiLed: store.config.dpiLed,
-                        activeStageColor: activeStageColor,
-                        ledBar: store.config.ledBar,
-                        animationTime: context.date.timeIntervalSinceReferenceDate,
-                        onHoverPart: { part in
-                            if interactiveButtons {
-                                hoveredPart = (part?.buttonIndex != nil) ? part : nil
-                            }
-                        },
-                        onSelectPart: { part in
-                            if interactiveButtons, let btnIdx = part.buttonIndex {
-                                onSelectButton?(btnIdx)
-                            }
+        ZStack(alignment: .top) {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !needsAnimation)) { context in
+                MouseSCNRepresentable(
+                    finish: finish,
+                    cameraPreset: cameraPreset,
+                    presetTrigger: presetTrigger,
+                    selectedPart: selectedButtonIndex.flatMap { Mouse3DPart.from(buttonIndex: $0) },
+                    hoveredPart: interactiveButtons ? hoveredPart : nil,
+                    dpiLed: store.config.dpiLed,
+                    activeStageColor: activeStageColor,
+                    reduceMotion: reduceMotion,
+                    animationTime: context.date.timeIntervalSinceReferenceDate,
+                    onHoverPart: { part in
+                        if interactiveButtons {
+                            hoveredPart = (part?.buttonIndex != nil) ? part : nil
                         }
-                    )
-                }
-
-                // Floating Top Studio HUD
-                VStack {
-                    HStack(alignment: .top) {
-                        // Top-left studio badge
-                        HStack(spacing: 7) {
-                            NoirLogoMark(
-                                size: 14,
-                                color: darkStudio ? .white : .primary,
-                                accentCorner: NoirTheme.accent
-                            )
-                            Text("M1-NEX")
-                                .font(.system(size: 10.5, weight: .bold))
-                                .tracking(1.1)
-                                .foregroundStyle(darkStudio ? Color.white.opacity(0.88) : Color.primary.opacity(0.82))
-                            Text("·")
-                                .foregroundStyle(darkStudio ? Color.white.opacity(0.35) : Color.secondary)
-                            Text(finish == .white ? "Chalk" : "Obsidian")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(darkStudio ? Color.white.opacity(0.60) : Color.secondary)
+                    },
+                    onSelectPart: { part in
+                        if interactiveButtons, let btnIdx = part.buttonIndex {
+                            onSelectButton?(btnIdx)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(
-                            Capsule().strokeBorder(
-                                darkStudio ? Color.white.opacity(0.12) : NoirTheme.border,
-                                lineWidth: 1
-                            )
-                        )
+                    }
+                )
+            }
+
+            VStack {
+                NoirGlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if interactiveButtons,
+                           let activePart = hoveredPart ?? selectedButtonIndex.flatMap({ Mouse3DPart.from(buttonIndex: $0) }),
+                           let btnIdx = activePart.buttonIndex,
+                           btnIdx < store.config.keys.count {
+                            let binding = store.config.keys[btnIdx]
+                            Text("B\(btnIdx + 1) · \(binding.action.summary(buttonNumber: btnIdx + 1))")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .noirLiquidGlass(in: Capsule())
+                        }
 
                         Spacer()
 
-                        // Top-right Finish + Camera controls
-                        HStack(spacing: 8) {
-                            // Swatch finish selector
-                            HStack(spacing: 4) {
-                                finishSwatchButton(.white, fill: Color(white: 0.90), label: "Chalk White")
-                                finishSwatchButton(.black, fill: Color(white: 0.14), label: "Obsidian Black")
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
+                                finishSwatchButton(.white, fill: Color(white: 0.90), label: "White")
+                                finishSwatchButton(.black, fill: Color(white: 0.16), label: "Black")
                             }
-                            .padding(3)
-                            .background(darkStudio ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
-                            .clipShape(Capsule())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 5)
+                            .noirLiquidGlass(in: Capsule(), interactive: true)
 
-                            // Camera Angle pills
                             HStack(spacing: 2) {
                                 ForEach(CameraPreset.allCases) { preset in
                                     let selected = cameraPreset == preset
                                     Button {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            cameraPreset = preset
-                                        }
+                                        cameraPreset = preset
+                                        presetTrigger &+= 1
                                     } label: {
                                         Text(preset.rawValue)
-                                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                                            .foregroundStyle(
-                                                selected
-                                                    ? Color.white
-                                                    : (darkStudio ? Color.white.opacity(0.75) : Color.primary.opacity(0.8))
-                                            )
+                                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                            .foregroundStyle(selected ? .primary : .secondary)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .background(
-                                                Capsule()
-                                                    .fill(selected ? NoirTheme.accent : Color.clear)
+                                                Capsule().fill(selected ? Color.primary.opacity(0.13) : Color.clear)
                                             )
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .padding(2)
-                            .background(darkStudio ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
-                            .clipShape(Capsule())
+                            .padding(3)
+                            .noirLiquidGlass(in: Capsule(), interactive: true)
                         }
-                        .padding(5)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(
-                            Capsule().strokeBorder(
-                                darkStudio ? Color.white.opacity(0.12) : NoirTheme.border,
-                                lineWidth: 1
-                            )
-                        )
-                    }
-                    .padding(12)
-
-                    Spacer()
-                }
-            }
-            .frame(height: height)
-            .clipped()
-
-            // Docked Stage Telemetry Bar
-            Rectangle()
-                .fill(darkStudio ? Color.white.opacity(0.08) : NoirTheme.border)
-                .frame(height: 1)
-
-            HStack(spacing: 12) {
-                if let activePart = hoveredPart ?? selectedButtonIndex.flatMap({ Mouse3DPart.from(buttonIndex: $0) }),
-                   let btnIdx = activePart.buttonIndex,
-                   btnIdx < store.config.keys.count {
-                    let binding = store.config.keys[btnIdx]
-                    HStack(spacing: 8) {
-                        Text("B\(btnIdx + 1)")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(NoirTheme.accent, in: Capsule())
-
-                        Text(activePart.displayName)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(darkStudio ? Color.white : Color.primary)
-
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(darkStudio ? Color.white.opacity(0.45) : Color.secondary)
-
-                        Text(binding.action.summary(buttonNumber: btnIdx + 1))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(binding.action.categoryColor)
-                    }
-                } else {
-                    HStack(spacing: 6) {
-                        Image(systemName: interactiveButtons ? "hand.tap" : "rotate.3d")
-                            .font(.system(size: 11))
-                            .foregroundStyle(darkStudio ? Color.white.opacity(0.55) : Color.secondary)
-                        Text(interactiveButtons
-                             ? "Drag to orbit · Scroll to zoom · Click any button on the shell to remap"
-                             : "Drag to orbit · Scroll to zoom · Live LED simulation")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(darkStudio ? Color.white.opacity(0.62) : Color.secondary)
                     }
                 }
-
                 Spacer()
-
-                HStack(spacing: 10) {
-                    Text("\(store.config.pollingRate) Hz")
-                        .font(.system(size: 11, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(darkStudio ? Color.white.opacity(0.75) : Color.secondary)
-
-                    if activeStageIndex < store.config.dpiStages.count {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(activeStageColor.swiftUIColor)
-                                .frame(width: 8, height: 8)
-                                .overlay(
-                                    Circle().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.5)
-                                )
-                            Text("\(store.config.dpiStages[activeStageIndex].dpi) DPI")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(darkStudio ? Color.white : Color.primary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            darkStudio ? Color.white.opacity(0.09) : NoirTheme.controlFill,
-                            in: Capsule()
-                        )
-                    }
-                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(darkStudio ? Color(red: 0.06, green: 0.065, blue: 0.085) : NoirTheme.cardElevated)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(darkStudio ? Color.white.opacity(0.11) : NoirTheme.border, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.16), radius: 14, x: 0, y: 6)
+        .frame(height: height)
     }
 
     private func finishSwatchButton(_ target: MouseFinish, fill: Color, label: String) -> some View {
         let selected = finish == target
         return Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                finishRaw = target.rawValue
-            }
+            finishRaw = target.rawValue
         } label: {
             Circle()
                 .fill(fill)
-                .frame(width: 14, height: 14)
+                .frame(width: 13, height: 13)
                 .overlay(
-                    Circle()
-                        .strokeBorder(
-                            selected ? NoirTheme.accent : Color.gray.opacity(0.45),
-                            lineWidth: selected ? 2.0 : 1.0
-                        )
+                    Circle().strokeBorder(
+                        selected ? Color.primary : Color.gray.opacity(0.45),
+                        lineWidth: selected ? 2 : 0.75
+                    )
                 )
         }
         .buttonStyle(.plain)
         .help(label)
-    }
-
-    @ViewBuilder
-    private var studioBackdrop: some View {
-        ZStack {
-            LinearGradient(
-                colors: darkStudio
-                    ? [NoirTheme.lightingStageTop, NoirTheme.lightingStageBottom]
-                    : [NoirTheme.stageTop, NoirTheme.stageBottom],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            // Subtle ambient radial halo matching active LED / stage color
-            RadialGradient(
-                colors: [
-                    ledAuraColor.opacity(darkStudio ? 0.16 : 0.09),
-                    Color.clear
-                ],
-                center: .center,
-                startRadius: 10,
-                endRadius: 230
-            )
-
-            // Precision dot-matrix studio grid
-            Canvas { ctx, size in
-                let step: CGFloat = 20
-                let dotColor = darkStudio ? Color.white.opacity(0.055) : Color.primary.opacity(0.05)
-                var y: CGFloat = 12
-                while y < size.height {
-                    var x: CGFloat = 12
-                    while x < size.width {
-                        ctx.fill(
-                            Path(ellipseIn: CGRect(x: x, y: y, width: 1.4, height: 1.4)),
-                            with: .color(dotColor)
-                        )
-                        x += step
-                    }
-                    y += step
-                }
-            }
-        }
     }
 }
 
 private struct MouseSCNRepresentable: NSViewRepresentable {
     let finish: MouseFinish
     let cameraPreset: CameraPreset
+    let presetTrigger: Int
     let selectedPart: Mouse3DPart?
     let hoveredPart: Mouse3DPart?
     let dpiLed: DpiLedConfig
     let activeStageColor: NoirCore.RGBColor
-    let ledBar: LedBarConfig
+    let reduceMotion: Bool
     let animationTime: TimeInterval
     let onHoverPart: (Mouse3DPart?) -> Void
     let onSelectPart: (Mouse3DPart) -> Void
@@ -329,7 +151,7 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
     final class Coordinator {
         var mouseRoot: SCNNode?
         var cameraNode: SCNNode?
-        var lastPreset: CameraPreset?
+        var lastPresetTrigger: Int = -1
         var lastFinish: MouseFinish?
         var lastSelected: Mouse3DPart?
         var lastHovered: Mouse3DPart?
@@ -341,15 +163,16 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> InteractiveSCNView {
         let scnView = InteractiveSCNView()
-        scnView.allowsCameraControl = true
+        scnView.allowsCameraControl = false
         scnView.autoenablesDefaultLighting = false
         scnView.antialiasingMode = .multisampling4X
         scnView.backgroundColor = .clear
+        scnView.preferredFramesPerSecond = 60
+        scnView.isPlaying = !reduceMotion
 
         let scene = SCNScene()
         scnView.scene = scene
 
-        // Studio 3-point lighting tuned for crisp shell bevels and wheel contrast
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
@@ -360,7 +183,7 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         let keyLight = SCNNode()
         keyLight.light = SCNLight()
         keyLight.light?.type = .directional
-        keyLight.light?.intensity = 520
+        keyLight.light?.intensity = 500
         keyLight.light?.color = NSColor(srgbRed: 1.0, green: 0.98, blue: 0.95, alpha: 1.0)
         keyLight.eulerAngles = SCNVector3(-Float.pi / 3.0, -Float.pi / 4.2, 0)
         scene.rootNode.addChildNode(keyLight)
@@ -368,7 +191,7 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         let fillLight = SCNNode()
         fillLight.light = SCNLight()
         fillLight.light?.type = .directional
-        fillLight.light?.intensity = 220
+        fillLight.light?.intensity = 210
         fillLight.light?.color = NSColor(srgbRed: 0.86, green: 0.92, blue: 1.0, alpha: 1.0)
         fillLight.eulerAngles = SCNVector3(-Float.pi / 4.0, Float.pi * 0.72, 0)
         scene.rootNode.addChildNode(fillLight)
@@ -376,18 +199,20 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         let rimLight = SCNNode()
         rimLight.light = SCNLight()
         rimLight.light?.type = .directional
-        rimLight.light?.intensity = 260
+        rimLight.light?.intensity = 240
         rimLight.light?.color = NSColor(srgbRed: 1.0, green: 0.96, blue: 0.92, alpha: 1.0)
         rimLight.eulerAngles = SCNVector3(-Float.pi / 8.0, Float.pi, 0)
         scene.rootNode.addChildNode(rimLight)
 
         let cameraNode = SCNNode()
         cameraNode.camera = SCNCamera()
-        cameraNode.camera?.zNear = 0.005
-        cameraNode.camera?.zFar = 5.0
-        cameraNode.camera?.fieldOfView = 33
+        cameraNode.camera?.zNear = 0.01
+        cameraNode.camera?.zFar = 2.0
+        cameraNode.camera?.fieldOfView = 32
         scene.rootNode.addChildNode(cameraNode)
         scnView.pointOfView = cameraNode
+        scnView.setCameraNode(cameraNode)
+        scnView.setIdleSpinEnabled(!reduceMotion)
         context.coordinator.cameraNode = cameraNode
 
         if let root = GLBSceneLoader.loadMouseSceneRoot() {
@@ -398,14 +223,14 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
             GLBSceneLoader.applyLighting(
                 dpiLed: dpiLed,
                 activeStageColor: activeStageColor,
-                ledBar: ledBar,
+                finish: finish,
                 time: animationTime,
                 to: root
             )
         }
 
-        applyCamera(preset: cameraPreset, to: cameraNode, animated: false)
-        context.coordinator.lastPreset = cameraPreset
+        scnView.setPreset(cameraPreset, animated: false)
+        context.coordinator.lastPresetTrigger = presetTrigger
         context.coordinator.lastFinish = finish
 
         scnView.onHoverPart = onHoverPart
@@ -416,10 +241,12 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
     func updateNSView(_ scnView: InteractiveSCNView, context: Context) {
         scnView.onHoverPart = onHoverPart
         scnView.onSelectPart = onSelectPart
+        scnView.setIdleSpinEnabled(!reduceMotion)
+        scnView.isPlaying = !reduceMotion
 
-        if context.coordinator.lastPreset != cameraPreset, let cam = context.coordinator.cameraNode {
-            applyCamera(preset: cameraPreset, to: cam, animated: true)
-            context.coordinator.lastPreset = cameraPreset
+        if context.coordinator.lastPresetTrigger != presetTrigger {
+            scnView.setPreset(cameraPreset, animated: true)
+            context.coordinator.lastPresetTrigger = presetTrigger
         }
 
         guard let root = context.coordinator.mouseRoot else { return }
@@ -437,47 +264,88 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         GLBSceneLoader.applyLighting(
             dpiLed: dpiLed,
             activeStageColor: activeStageColor,
-            ledBar: ledBar,
+            finish: finish,
             time: animationTime,
             to: root
         )
     }
+}
 
-    private func applyCamera(preset: CameraPreset, to cam: SCNNode, animated: Bool) {
-        let pos: SCNVector3
-        switch preset {
-        case .perspective:
-            pos = SCNVector3(-0.11, 0.095, -0.125)
-        case .top:
-            pos = SCNVector3(0.0, 0.19, 0.008)
-        case .side:
-            pos = SCNVector3(-0.185, 0.02, 0.0)
-        case .rear:
-            pos = SCNVector3(0.06, 0.085, 0.145)
-        }
+private final class OrbitState: @unchecked Sendable {
+    private let lock = NSLock()
+    weak var cameraNode: SCNNode?
 
-        let apply = {
-            cam.position = pos
-            cam.look(at: SCNVector3(0, 0, 0))
-        }
-        if animated {
-            SCNTransaction.begin()
-            SCNTransaction.animationDuration = 0.35
-            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            apply()
-            SCNTransaction.commit()
-        } else {
-            apply()
-        }
+    let minDistance: Float = 0.145
+    let maxDistance: Float = 0.275
+    let minPitch: Float = -0.30
+    let maxPitch: Float = 1.46
+    let idleDelay: TimeInterval = 2.0
+    let idleReturnRate: Float = 1.4
+    let idleSpinSpeed: Float = 0.14 // slow continuous turntable spin when idle
+
+    var homeYaw: Float = -2.42
+    var homePitch: Float = 0.52
+    var homeDistance: Float = 0.195
+
+    var yaw: Float = -2.42
+    var pitch: Float = 0.52
+    var distance: Float = 0.195
+    var isDragging: Bool = false
+    var idleSpinEnabled: Bool = true
+    var lastInteractionTime: TimeInterval = CACurrentMediaTime()
+    var lastRenderTime: TimeInterval?
+
+    func withLock<T>(_ body: (OrbitState) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(self)
+    }
+
+    func clamp(_ value: Float, min minVal: Float, max maxVal: Float) -> Float {
+        Swift.max(minVal, Swift.min(maxVal, value))
+    }
+
+    func cameraPositionLocked() -> SCNVector3 {
+        let d = CGFloat(clamp(distance, min: minDistance, max: maxDistance))
+        let p = CGFloat(clamp(pitch, min: minPitch, max: maxPitch))
+        let y = CGFloat(yaw)
+        return SCNVector3(
+            d * cos(p) * sin(y),
+            d * sin(p),
+            d * cos(p) * cos(y)
+        )
     }
 }
 
-final class InteractiveSCNView: SCNView {
+final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
     var onHoverPart: ((Mouse3DPart?) -> Void)?
     var onSelectPart: ((Mouse3DPart) -> Void)?
 
+    private let orbit = OrbitState()
     private var downPoint: NSPoint?
     private var trackingAreaRef: NSTrackingArea?
+
+    convenience init() {
+        self.init(frame: .zero, options: nil)
+    }
+
+    override init(frame frameRect: NSRect, options: [String: Any]? = nil) {
+        super.init(frame: frameRect, options: options)
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        delegate = self
+    }
+
+    func setCameraNode(_ node: SCNNode) {
+        orbit.withLock { $0.cameraNode = node }
+    }
+
+    func setIdleSpinEnabled(_ enabled: Bool) {
+        orbit.withLock { $0.idleSpinEnabled = enabled }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -494,6 +362,61 @@ final class InteractiveSCNView: SCNView {
         trackingAreaRef = area
     }
 
+    func setPreset(_ preset: CameraPreset, animated: Bool) {
+        let now = CACurrentMediaTime()
+        let (cam, pos) = orbit.withLock { state -> (SCNNode?, SCNVector3) in
+            let target: (Float, Float, Float) = switch preset {
+            case .perspective: (-2.42, 0.52, 0.195)
+            case .top: (0.0, 1.46, 0.195)
+            case .side: (-Float.pi / 2.0, 0.11, 0.19)
+            case .rear: (0.39, 0.50, 0.185)
+            }
+            state.homeYaw = target.0
+            state.homePitch = target.1
+            state.homeDistance = target.2
+            state.yaw = target.0
+            state.pitch = target.1
+            state.distance = target.2
+            state.lastInteractionTime = now
+            return (state.cameraNode, state.cameraPositionLocked())
+        }
+        applyCameraTransform(cam: cam, pos: pos, animated: animated)
+    }
+
+    nonisolated func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        let now = CACurrentMediaTime()
+        let update: (SCNNode, SCNVector3)? = orbit.withLock { state in
+            defer { state.lastRenderTime = time }
+            guard state.idleSpinEnabled,
+                  !state.isDragging,
+                  (now - state.lastInteractionTime) >= state.idleDelay,
+                  let prev = state.lastRenderTime,
+                  let cam = state.cameraNode
+            else { return nil }
+
+            let dt = Float(min(0.1, max(0.0, time - prev)))
+            let alpha = 1.0 - exp(-state.idleReturnRate * dt)
+            let dp = state.homePitch - state.pitch
+            let dd = state.homeDistance - state.distance
+            state.pitch = abs(dp) < 0.001
+                ? state.homePitch
+                : state.clamp(state.pitch + dp * alpha, min: state.minPitch, max: state.maxPitch)
+            state.distance = abs(dd) < 0.0005
+                ? state.homeDistance
+                : state.clamp(state.distance + dd * alpha, min: state.minDistance, max: state.maxDistance)
+            state.yaw += dt * state.idleSpinSpeed
+            return (cam, state.cameraPositionLocked())
+        }
+
+        if let (cam, pos) = update {
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            cam.position = pos
+            cam.look(at: SCNVector3(0, 0, 0))
+            SCNTransaction.commit()
+        }
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         let loc = convert(event.locationInWindow, from: nil)
@@ -507,18 +430,97 @@ final class InteractiveSCNView: SCNView {
 
     override func mouseDown(with event: NSEvent) {
         downPoint = convert(event.locationInWindow, from: nil)
-        super.mouseDown(with: event)
+        let now = CACurrentMediaTime()
+        orbit.withLock { state in
+            state.isDragging = true
+            state.lastInteractionTime = now
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let now = CACurrentMediaTime()
+        let (cam, pos) = orbit.withLock { state -> (SCNNode?, SCNVector3?) in
+            guard state.isDragging else { return (nil, nil) }
+            state.yaw -= Float(event.deltaX) * 0.01
+            state.pitch = state.clamp(state.pitch + Float(event.deltaY) * 0.01, min: state.minPitch, max: state.maxPitch)
+            state.lastInteractionTime = now
+            return (state.cameraNode, state.cameraPositionLocked())
+        }
+        if let pos {
+            applyCameraTransform(cam: cam, pos: pos, animated: false)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
+        let now = CACurrentMediaTime()
+        orbit.withLock { state in
+            state.isDragging = false
+            state.lastInteractionTime = now
+        }
         let upPoint = convert(event.locationInWindow, from: nil)
-        super.mouseUp(with: event)
         guard let down = downPoint else { return }
         downPoint = nil
         let dx = upPoint.x - down.x
         let dy = upPoint.y - down.y
         if hypot(dx, dy) < 5.0, let part = hitPart(at: upPoint) {
             onSelectPart?(part)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let dy = Float(event.scrollingDeltaY)
+        guard abs(dy) > abs(Float(event.scrollingDeltaX)) else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let scale: Float = event.hasPreciseScrollingDeltas ? 0.0006 : 0.008
+        let now = CACurrentMediaTime()
+        let result = orbit.withLock { state -> (SCNNode?, SCNVector3)? in
+            let next = state.clamp(state.distance + dy * scale, min: state.minDistance, max: state.maxDistance)
+            guard next != state.distance else { return nil }
+            state.distance = next
+            state.lastInteractionTime = now
+            return (state.cameraNode, state.cameraPositionLocked())
+        }
+
+        if let (cam, pos) = result {
+            applyCameraTransform(cam: cam, pos: pos, animated: false)
+        } else {
+            nextResponder?.scrollWheel(with: event)
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        let now = CACurrentMediaTime()
+        let result = orbit.withLock { state -> (SCNNode?, SCNVector3)? in
+            let next = state.clamp(state.distance - Float(event.magnification) * 0.14, min: state.minDistance, max: state.maxDistance)
+            guard next != state.distance else { return nil }
+            state.distance = next
+            state.lastInteractionTime = now
+            return (state.cameraNode, state.cameraPositionLocked())
+        }
+        if let (cam, pos) = result {
+            applyCameraTransform(cam: cam, pos: pos, animated: false)
+        }
+    }
+
+    private func applyCameraTransform(cam: SCNNode?, pos: SCNVector3, animated: Bool) {
+        guard let cam else { return }
+        let update = {
+            cam.position = pos
+            cam.look(at: SCNVector3(0, 0, 0))
+        }
+        if animated {
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.28
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            update()
+            SCNTransaction.commit()
+        } else {
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            update()
+            SCNTransaction.commit()
         }
     }
 

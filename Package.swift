@@ -28,7 +28,8 @@ let package = Package(
             name: "NoirControlApp",
             dependencies: ["NoirCore"],
             resources: [
-                .copy("Resources/noir-m1-nex.glb")
+                .copy("Resources/noir-m1-nex.glb"),
+                .copy("Resources/noir-logo.png")
             ],
             linkerSettings: [
                 .linkedFramework("SceneKit")

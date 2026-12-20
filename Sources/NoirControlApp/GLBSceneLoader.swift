@@ -18,7 +18,6 @@ enum Mouse3DPart: String, CaseIterable, Identifiable {
     case sideForward
     case dpiButton
     case dpiLogoLed
-    case ledStrip
     case shellTop
     case shellSide
     case wheelRim
@@ -48,8 +47,7 @@ enum Mouse3DPart: String, CaseIterable, Identifiable {
         case .sideBack: return "Back (Button 4)"
         case .sideForward: return "Forward (Button 5)"
         case .dpiButton: return "DPI Cycle (Button 6)"
-        case .dpiLogoLed: return "DPI Logo Indicator LED"
-        case .ledStrip: return "Chassis Underglow Strip"
+        case .dpiLogoLed: return "DPI Button Light"
         default: return "Mouse Shell"
         }
     }
@@ -221,7 +219,40 @@ final class GLBSceneLoader {
         holder.eulerAngles = SCNVector3(-CGFloat.pi / 2.0, 0, 0)
         pivot.addChildNode(holder)
 
+        // Attach subtle omni point light near scroll wheel for realistic DPI glow
+        if let wheelNode = findChild(named: "part:\(Mouse3DPart.wheelRim.rawValue)", in: pivot) {
+            let (wMin, wMax) = wheelNode.boundingBox
+            let localCenter = SCNVector3(
+                (wMin.x + wMax.x) * 0.5,
+                (wMin.y + wMax.y) * 0.5,
+                (wMin.z + wMax.z) * 0.5
+            )
+            let worldCenter = pivot.convertPosition(localCenter, from: wheelNode)
+            let glowNode = SCNNode()
+            glowNode.name = "wheel_glow_light"
+            glowNode.position = worldCenter
+            let light = SCNLight()
+            light.type = .omni
+            light.categoryBitMask = 0x2
+            light.intensity = 0
+            light.attenuationStartDistance = 0.002
+            light.attenuationEndDistance = 0.020
+            light.attenuationFalloffExponent = 2.0
+            glowNode.light = light
+            pivot.addChildNode(glowNode)
+        }
+
         return pivot
+    }
+
+    private static func findChild(named target: String, in node: SCNNode) -> SCNNode? {
+        if node.name == target { return node }
+        for child in node.childNodes {
+            if let found = findChild(named: target, in: child) {
+                return found
+            }
+        }
+        return nil
     }
 
     private static func buildNode(index: Int, doc: GLTFDoc, binData: Data, parent: SCNNode) {
@@ -259,6 +290,7 @@ final class GLBSceneLoader {
                         scnNode.geometry = geo
                     }
                     scnNode.name = "part:\(part.rawValue)"
+                    scnNode.categoryBitMask = (part == .wheelRim || part == .scrollWheel) ? 0x3 : 0x1
                     if part == .dpiLogoLed {
                         // Tiny +Z offset prevents z-fighting with backing cutout mesh 95
                         scnNode.position.z += 0.05
@@ -301,7 +333,7 @@ final class GLBSceneLoader {
         case 6, 7, 112, 116: return .shellSide
         case 50: return .sideBack // Handled via splitSideButtonsGeometry
         case 95: return .shellTop // Backing under palm logo
-        case 100: return .ledStrip
+        case 100: return .bottomPlate // Lower trim (no physical LED strip on M1-Nex)
         case 104: return .dpiLogoLed
         case 105: return .wheelRim
         case 107: return .scrollWheel
@@ -507,9 +539,9 @@ final class GLBSceneLoader {
             mat.roughness.contents = NSNumber(value: 0.74)
             mat.metalness.contents = NSNumber(value: 0.0)
         case (.white, .wheelRim):
-            mat.diffuse.contents = NSColor(srgbRed: 0.88, green: 0.42, blue: 0.12, alpha: 1.0)
-            mat.roughness.contents = NSNumber(value: 0.38)
-            mat.metalness.contents = NSNumber(value: 0.10)
+            mat.diffuse.contents = NSColor(srgbRed: 0.85, green: 0.86, blue: 0.88, alpha: 1.0)
+            mat.roughness.contents = NSNumber(value: 0.25)
+            mat.metalness.contents = NSNumber(value: 0.0)
         case (.white, .bottomPlate):
             mat.diffuse.contents = NSColor(srgbRed: 0.25, green: 0.27, blue: 0.30, alpha: 1.0)
             mat.roughness.contents = NSNumber(value: 0.50)
@@ -528,9 +560,9 @@ final class GLBSceneLoader {
             mat.roughness.contents = NSNumber(value: 0.58)
             mat.metalness.contents = NSNumber(value: 0.04)
         case (.black, .wheelRim):
-            mat.diffuse.contents = NSColor(srgbRed: 0.18, green: 0.19, blue: 0.22, alpha: 1.0)
-            mat.roughness.contents = NSNumber(value: 0.35)
-            mat.metalness.contents = NSNumber(value: 0.20)
+            mat.diffuse.contents = NSColor(srgbRed: 0.34, green: 0.36, blue: 0.40, alpha: 1.0)
+            mat.roughness.contents = NSNumber(value: 0.25)
+            mat.metalness.contents = NSNumber(value: 0.0)
         case (.black, .bottomPlate), (.black, .skates):
             mat.diffuse.contents = NSColor(srgbRed: 0.07, green: 0.075, blue: 0.085, alpha: 1.0)
             mat.roughness.contents = NSNumber(value: 0.35)
@@ -546,17 +578,15 @@ final class GLBSceneLoader {
                 : NSColor(srgbRed: 0.32, green: 0.34, blue: 0.38, alpha: 1.0)
             mat.roughness.contents = NSNumber(value: 0.25)
             mat.metalness.contents = NSNumber(value: 0.0)
-        case (_, .ledStrip):
-            mat.diffuse.contents = NSColor(srgbRed: 0.86, green: 0.88, blue: 0.92, alpha: 0.85)
-            mat.roughness.contents = NSNumber(value: 0.25)
-            mat.metalness.contents = NSNumber(value: 0.0)
         case (_, .internalPart):
             break
         }
     }
 
     static func applyHighlight(selected: Mouse3DPart?, hovered: Mouse3DPart?, finish: MouseFinish, to root: SCNNode) {
-        let highlightAccent = NSColor(srgbRed: 1.0, green: 0.435, blue: 0.180, alpha: 1.0)
+        let highlightAccent = finish == .white
+            ? NSColor(white: 0.28, alpha: 1.0)
+            : NSColor(white: 0.88, alpha: 1.0)
         root.enumerateChildNodes { node, _ in
             guard let name = node.name,
                   name.hasPrefix("part:"),
@@ -584,69 +614,58 @@ final class GLBSceneLoader {
     static func applyLighting(
         dpiLed: DpiLedConfig,
         activeStageColor: NoirCore.RGBColor,
-        ledBar: LedBarConfig,
+        finish: MouseFinish,
         time: TimeInterval,
         to root: SCNNode
     ) {
-        let dpiColor = computeDpiLedEmission(dpiLed: dpiLed, stageColor: activeStageColor, time: time)
-        let stripColor = computeLedBarEmission(ledBar: ledBar, time: time)
+        let factor = computeDpiLedFactor(dpiLed: dpiLed, time: time)
+        let stageBase = NSColor(
+            srgbRed: CGFloat(Double(activeStageColor.r) / 255.0),
+            green: CGFloat(Double(activeStageColor.g) / 255.0),
+            blue: CGFloat(Double(activeStageColor.b) / 255.0),
+            alpha: 1.0
+        )
+        let dpiEmission: NSColor = factor > 0
+            ? NSColor(
+                srgbRed: stageBase.redComponent * CGFloat(factor * 1.2),
+                green: stageBase.greenComponent * CGFloat(factor * 1.2),
+                blue: stageBase.blueComponent * CGFloat(factor * 1.2),
+                alpha: 1.0
+            )
+            : .black
+
+        let wheelDiffuse: NSColor
+        if factor > 0 {
+            wheelDiffuse = stageBase.blended(withFraction: 0.22, of: .white) ?? stageBase
+        } else {
+            wheelDiffuse = finish == .white
+                ? NSColor(srgbRed: 0.85, green: 0.86, blue: 0.88, alpha: 1.0)
+                : NSColor(srgbRed: 0.34, green: 0.36, blue: 0.40, alpha: 1.0)
+        }
 
         root.enumerateChildNodes { node, _ in
+            if node.name == "wheel_glow_light", let light = node.light {
+                light.color = stageBase
+                light.intensity = CGFloat(150.0 * factor)
+                return
+            }
             guard let name = node.name, let mat = node.geometry?.firstMaterial else { return }
             if name == "part:\(Mouse3DPart.dpiLogoLed.rawValue)" {
-                mat.emission.contents = dpiColor
-            } else if name == "part:\(Mouse3DPart.ledStrip.rawValue)" {
-                mat.emission.contents = stripColor
+                mat.emission.contents = dpiEmission
+            } else if name == "part:\(Mouse3DPart.wheelRim.rawValue)" {
+                mat.diffuse.contents = wheelDiffuse
+                mat.emission.contents = dpiEmission
             }
         }
     }
 
-    private static func computeDpiLedEmission(dpiLed: DpiLedConfig, stageColor: NoirCore.RGBColor, time: TimeInterval) -> NSColor {
-        guard dpiLed.enabled, dpiLed.mode > 0 else { return .black }
+    private static func computeDpiLedFactor(dpiLed: DpiLedConfig, time: TimeInterval) -> Double {
+        guard dpiLed.enabled, dpiLed.mode > 0 else { return 0.0 }
         let baseBrightness = Double(max(1, min(10, dpiLed.brightness))) / 10.0
-        let factor: Double
         if dpiLed.mode == 2 {
-            // Breathing animation scaled by speed (1..5)
             let freq = 0.4 + Double(dpiLed.speed) * 0.32
-            factor = baseBrightness * (0.2 + 0.8 * (0.5 + 0.5 * sin(time * freq * .pi * 2.0)))
-        } else {
-            factor = baseBrightness
+            return baseBrightness * (0.2 + 0.8 * (0.5 + 0.5 * sin(time * freq * .pi * 2.0)))
         }
-        return NSColor(
-            srgbRed: CGFloat(Double(stageColor.r) / 255.0 * factor * 1.4),
-            green: CGFloat(Double(stageColor.g) / 255.0 * factor * 1.4),
-            blue: CGFloat(Double(stageColor.b) / 255.0 * factor * 1.4),
-            alpha: 1.0
-        )
-    }
-
-    private static func computeLedBarEmission(ledBar: LedBarConfig, time: TimeInterval) -> NSColor {
-        guard ledBar.enabled, ledBar.mode > 0, ledBar.brightness > 0 else { return .black }
-        let bright = Double(min(10, ledBar.brightness)) / 10.0 * 1.5
-        let speed = 0.2 + Double(max(1, min(10, ledBar.speed))) * 0.14
-
-        switch ledBar.mode {
-        case 1, 3, 6: // Rainbow Moving / Rainbow Fixed / Colorful Fixed
-            let hue = (ledBar.mode == 3) ? 0.55 : (time * speed).truncatingRemainder(dividingBy: 1.0)
-            return NSColor(calibratedHue: CGFloat(hue), saturation: 0.95, brightness: CGFloat(min(1.0, bright)), alpha: 1.0)
-        case 2: // Static
-            return NSColor(
-                srgbRed: CGFloat(Double(ledBar.color.r) / 255.0 * bright),
-                green: CGFloat(Double(ledBar.color.g) / 255.0 * bright),
-                blue: CGFloat(Double(ledBar.color.b) / 255.0 * bright),
-                alpha: 1.0
-            )
-        case 4: // Neon breathing cycle
-            let hue = (time * speed * 0.5).truncatingRemainder(dividingBy: 1.0)
-            let pulse = 0.4 + 0.6 * (0.5 + 0.5 * sin(time * speed * .pi * 2.0))
-            return NSColor(calibratedHue: CGFloat(hue), saturation: 1.0, brightness: CGFloat(min(1.0, bright * pulse)), alpha: 1.0)
-        case 5: // Rainbow Flicker
-            let step = Int(time * speed * 4.0)
-            let hue = Double((step * 37) % 100) / 100.0
-            let on = (step % 2 == 0) ? 1.0 : 0.25
-            return NSColor(calibratedHue: CGFloat(hue), saturation: 0.95, brightness: CGFloat(min(1.0, bright * on)), alpha: 1.0)
-        default:
-            return .black
-        }
+        return baseBrightness
     }
 }
