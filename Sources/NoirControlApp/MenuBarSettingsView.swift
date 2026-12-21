@@ -44,12 +44,10 @@ struct MenuBarSettingsView: View {
                         title: "Launch at Login",
                         subtitle: "Automatically start Noir Control when you log in to macOS"
                     ) {
-                        Toggle("", isOn: Binding(
+                        NoirSwitch(isOn: Binding(
                             get: { launchAtLogin.isEnabled },
                             set: { launchAtLogin.setEnabled($0) }
                         ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
                     }
 
                     if launchAtLogin.requiresApproval {
@@ -81,9 +79,7 @@ struct MenuBarSettingsView: View {
                         title: "Show DPI & Battery Next to Icon",
                         subtitle: "Displays the active DPI and battery percentage beside the Noir Gear icon"
                     ) {
-                        Toggle("", isOn: $showMenuBarStatus)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
+                        NoirSwitch(isOn: $showMenuBarStatus)
                     }
                 }
             }

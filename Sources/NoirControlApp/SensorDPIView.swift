@@ -127,40 +127,34 @@ struct SensorDPIView: View {
                     NoirHairlineDivider()
 
                     NoirSettingRow(title: "Motion Sync") {
-                        Toggle("", isOn: Binding(
+                        NoirSwitch(isOn: Binding(
                             get: { store.config.motionSync },
                             set: { enabled in
                                 Task { await store.setMotionSync(enabled) }
                             }
                         ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
                     }
 
                     NoirHairlineDivider()
 
                     NoirSettingRow(title: "Angle Snapping") {
-                        Toggle("", isOn: Binding(
+                        NoirSwitch(isOn: Binding(
                             get: { store.config.angleSnapping },
                             set: { enabled in
                                 Task { await store.setAngleSnapping(enabled) }
                             }
                         ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
                     }
 
                     NoirHairlineDivider()
 
                     NoirSettingRow(title: "Ripple Control") {
-                        Toggle("", isOn: Binding(
+                        NoirSwitch(isOn: Binding(
                             get: { store.config.rippleControl },
                             set: { enabled in
                                 Task { await store.setRippleControl(enabled) }
                             }
                         ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
                     }
                 }
             }

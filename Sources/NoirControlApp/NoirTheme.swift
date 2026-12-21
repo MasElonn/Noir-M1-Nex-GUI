@@ -18,6 +18,12 @@ enum NoirTheme {
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         return isDark ? NSColor(white: 0.48, alpha: 1.0) : NSColor(white: 0.24, alpha: 1.0)
     })
+    static let toggleTint = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.29, green: 0.58, blue: 0.96, alpha: 1.0)
+            : NSColor(srgbRed: 0.18, green: 0.47, blue: 0.90, alpha: 1.0)
+    })
 
     static let success = Color(nsColor: .systemGreen)
     static let warning = Color(nsColor: .systemOrange)
@@ -405,6 +411,19 @@ struct NoirSegmentedBar<Value: Hashable>: View {
         }
         .padding(3)
         .background(NoirTheme.controlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+struct NoirSwitch: View {
+    @Binding var isOn: Bool
+    var controlSize: ControlSize = .regular
+
+    var body: some View {
+        Toggle("", isOn: $isOn)
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(controlSize)
+            .tint(NoirTheme.toggleTint)
     }
 }
 

@@ -121,14 +121,12 @@ struct OverviewView: View {
                         title: "High-Power RF Boost",
                         subtitle: "Stronger 2.4 GHz signal in congested areas"
                     ) {
-                        Toggle("", isOn: Binding(
+                        NoirSwitch(isOn: Binding(
                             get: { store.status.longRange },
                             set: { enabled in
                                 Task { await store.setLongRange(enabled) }
                             }
                         ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
                     }
                     .disabled(store.status.isWired)
                 }

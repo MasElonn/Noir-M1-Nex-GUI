@@ -657,10 +657,7 @@ struct MenuBarView: View {
 
     private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
         settingRow(title) {
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(isSpacious ? .small : .mini)
+            NoirSwitch(isOn: isOn, controlSize: isSpacious ? .small : .mini)
         }
     }
 }

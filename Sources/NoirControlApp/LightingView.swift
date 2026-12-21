@@ -109,14 +109,12 @@ struct LightingView: View {
                         title: "Turn Off Light While Moving",
                         subtitle: "Saves battery during active mouse movement"
                     ) {
-                        Toggle("", isOn: Binding(
+                        NoirSwitch(isOn: Binding(
                             get: { store.config.moveOffLed },
                             set: { enabled in
                                 Task { await store.setMoveOffLed(enabled) }
                             }
                         ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
                     }
 
                     NoirHairlineDivider()
