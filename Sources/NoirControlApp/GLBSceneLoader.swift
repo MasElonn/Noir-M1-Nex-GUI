@@ -795,9 +795,12 @@ final class GLBSceneLoader {
     }
 
     static func applyHighlight(selected: Mouse3DPart?, hovered: Mouse3DPart?, finish: MouseFinish, to root: SCNNode) {
-        let highlightAccent = finish == .white
-            ? NSColor(white: 0.28, alpha: 1.0)
-            : NSColor(white: 0.88, alpha: 1.0)
+        let softBlue = finish == .white
+            ? NSColor(srgbRed: 0.36, green: 0.64, blue: 0.96, alpha: 1.0)
+            : NSColor(srgbRed: 0.34, green: 0.62, blue: 0.96, alpha: 1.0)
+        let selectedEmission = scaledColor(softBlue, factor: finish == .white ? 0.20 : 0.28)
+        let hoveredEmission = scaledColor(softBlue, factor: finish == .white ? 0.13 : 0.18)
+
         root.enumerateChildNodes { node, _ in
             guard let name = node.name,
                   name.hasPrefix("part:"),
@@ -806,20 +809,31 @@ final class GLBSceneLoader {
                   let mat = node.geometry?.firstMaterial
             else { return }
 
+            applyFinishColors(to: mat, part: part, finish: finish)
+
             if part == selected {
-                mat.emission.contents = highlightAccent.withAlphaComponent(0.36)
-                mat.diffuse.contents = highlightAccent.blended(
-                    withFraction: 0.56,
-                    of: finish == .white ? NSColor(white: 0.84, alpha: 1.0) : .black
-                ) ?? highlightAccent
+                let baseDiffuse = (mat.diffuse.contents as? NSColor) ?? (finish == .white ? .white : .black)
+                let blendFraction: CGFloat = finish == .white ? 0.58 : 0.52
+                mat.diffuse.contents = baseDiffuse.blended(withFraction: blendFraction, of: softBlue) ?? softBlue
+                mat.emission.contents = selectedEmission
             } else if part == hovered {
-                mat.emission.contents = highlightAccent.withAlphaComponent(0.24)
-                applyFinishColors(to: mat, part: part, finish: finish)
+                let baseDiffuse = (mat.diffuse.contents as? NSColor) ?? (finish == .white ? .white : .black)
+                mat.diffuse.contents = baseDiffuse.blended(withFraction: 0.25, of: softBlue) ?? softBlue
+                mat.emission.contents = hoveredEmission
             } else {
                 mat.emission.contents = NSColor.black
-                applyFinishColors(to: mat, part: part, finish: finish)
             }
         }
+    }
+
+    private static func scaledColor(_ color: NSColor, factor: CGFloat) -> NSColor {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        return NSColor(
+            srgbRed: c.redComponent * factor,
+            green: c.greenComponent * factor,
+            blue: c.blueComponent * factor,
+            alpha: 1.0
+        )
     }
 
     struct LightingTargets {
