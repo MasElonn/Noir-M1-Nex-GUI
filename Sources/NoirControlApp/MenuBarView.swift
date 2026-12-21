@@ -81,6 +81,7 @@ struct MenuBarView: View {
         .animation(.snappy(duration: 0.22), value: layoutMode)
         .animation(.snappy(duration: 0.2), value: activeTab)
         .onAppear {
+            LaunchAtLoginManager.shared.refresh()
             if !hasInitializedTab {
                 activeTab = defaultTab
                 hasInitializedTab = true
@@ -550,6 +551,11 @@ struct MenuBarView: View {
                 }
 
                 Toggle("Show DPI & Battery in Menu Bar", isOn: $showMenuBarStatus)
+
+                Toggle("Launch at Login", isOn: Binding(
+                    get: { LaunchAtLoginManager.shared.isEnabled },
+                    set: { LaunchAtLoginManager.shared.setEnabled($0) }
+                ))
 
                 Picker("Appearance", selection: $appearanceMode) {
                     ForEach(AppAppearanceMode.allCases) { mode in

@@ -29,11 +29,50 @@ struct MenuBarSettingsView: View {
     @AppStorage("noir.menuBarShowStatus") private var showMenuBarStatus: Bool = false
     @AppStorage("noir.menuBarDefaultTab") private var defaultTab: MenuBarTab = .general
 
+    private var launchAtLogin: LaunchAtLoginManager { LaunchAtLoginManager.shared }
+
     var body: some View {
         NoirPageShell(
             title: "Menu Bar",
             subtitle: "Customize the macOS top bar control menu"
         ) {
+            NoirGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    NoirSectionHeader("Startup")
+
+                    NoirSettingRow(
+                        title: "Launch at Login",
+                        subtitle: "Automatically start Noir Control when you log in to macOS"
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { launchAtLogin.isEnabled },
+                            set: { launchAtLogin.setEnabled($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
+
+                    if launchAtLogin.requiresApproval {
+                        NoirHairlineDivider()
+
+                        NoirSettingRow(
+                            title: "Approval Required",
+                            subtitle: "Allow Noir Control under System Settings → General → Login Items"
+                        ) {
+                            Button("Open Settings") {
+                                launchAtLogin.openLoginItemsSettings()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    } else if let errorMessage = launchAtLogin.errorMessage {
+                        Text(errorMessage)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(NoirTheme.warning)
+                    }
+                }
+            }
+
             NoirGroup {
                 VStack(alignment: .leading, spacing: 12) {
                     NoirSectionHeader("Top Bar Icon")
@@ -79,6 +118,9 @@ struct MenuBarSettingsView: View {
                     }
                 }
             }
+        }
+        .onAppear {
+            launchAtLogin.refresh()
         }
     }
 }

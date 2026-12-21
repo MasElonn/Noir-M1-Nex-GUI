@@ -32,7 +32,8 @@ let package = Package(
                 .copy("Resources/noir-logo.png")
             ],
             linkerSettings: [
-                .linkedFramework("SceneKit")
+                .linkedFramework("SceneKit"),
+                .linkedFramework("ServiceManagement")
             ]
         ),
         .testTarget(
