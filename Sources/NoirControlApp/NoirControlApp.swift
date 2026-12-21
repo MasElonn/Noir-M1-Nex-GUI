@@ -29,10 +29,27 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
 @MainActor
 final class NoirAppDelegate: NSObject, NSApplicationDelegate {
     let store = DeviceStore()
-    lazy var menuBarController = MenuBarController(store: store)
+    lazy var menuBarController = MenuBarController(
+        store: store,
+        onQuit: { [weak self] in
+            self?.quitFromMenuBar()
+        }
+    )
+
+    private var allowTermination = false
+    private var powerOffObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menuBarController.start()
+        powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.allowTermination = true
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -40,6 +57,23 @@ final class NoirAppDelegate: NSObject, NSApplicationDelegate {
             menuBarController.reopenMainWindowIfNeeded()
         }
         return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if allowTermination {
+            return .terminateNow
+        }
+        menuBarController.hideMainWindowToMenuBar()
+        return .terminateCancel
+    }
+
+    func quitFromMenuBar() {
+        allowTermination = true
+        NSApplication.shared.terminate(nil)
     }
 }
 

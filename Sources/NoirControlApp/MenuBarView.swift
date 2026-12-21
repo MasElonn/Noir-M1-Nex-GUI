@@ -5,6 +5,7 @@ import NoirCore
 struct MenuBarView: View {
     let store: DeviceStore
     let onOpenMainWindow: () -> Void
+    let onQuit: () -> Void
 
     @AppStorage("noir.appearanceMode") private var appearanceMode: AppAppearanceMode = .dark
     @AppStorage("noir.menuBarLayout") private var layoutMode: MenuBarLayoutMode = .spacious
@@ -580,7 +581,7 @@ struct MenuBarView: View {
             .help("Menu Bar Options")
 
             Button("Quit") {
-                NSApplication.shared.terminate(nil)
+                onQuit()
             }
             .buttonStyle(.bordered)
             .controlSize(isSpacious ? .regular : .small)

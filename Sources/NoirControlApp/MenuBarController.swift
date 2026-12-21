@@ -9,6 +9,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     private(set) var isMainWindowVisible: Bool = true
 
     @ObservationIgnored private let store: DeviceStore
+    @ObservationIgnored private let onQuit: () -> Void
     @ObservationIgnored private var statusItem: NSStatusItem?
     @ObservationIgnored private let popover = NSPopover()
     @ObservationIgnored private var hostingController: NSHostingController<MenuBarView>?
@@ -36,8 +37,9 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         return MenuBarTab(rawValue: raw) ?? .general
     }
 
-    init(store: DeviceStore) {
+    init(store: DeviceStore, onQuit: @escaping () -> Void) {
         self.store = store
+        self.onQuit = onQuit
         super.init()
     }
 
@@ -98,7 +100,12 @@ final class MenuBarController: NSObject, NSWindowDelegate {
 
     func openMainWindow() {
         popover.performClose(nil)
+        reopenMainWindowIfNeeded()
+    }
+
+    func reopenMainWindowIfNeeded() {
         isMainWindowVisible = true
+        NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
         if let window = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
             if window.isMiniaturized {
@@ -108,22 +115,25 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         }
     }
 
-    func reopenMainWindowIfNeeded() {
-        isMainWindowVisible = true
-        if let window = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
+    func hideMainWindowToMenuBar() {
+        popover.performClose(nil)
+        isMainWindowVisible = false
+        GLBSceneLoader.purgeCache()
+        for window in NSApp.windows where window === mainWindow || (window.canBecomeMain && !window.isSheet) {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet)
             }
-            window.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            window.orderOut(nil)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isMainWindowVisible else { return }
+            NSApplication.shared.setActivationPolicy(.accessory)
         }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === mainWindow {
-            isMainWindowVisible = false
-            GLBSceneLoader.purgeCache()
-            sender.orderOut(nil)
+            hideMainWindowToMenuBar()
             return false
         }
         return true
@@ -135,6 +145,9 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             store: store,
             onOpenMainWindow: { [weak self] in
                 self?.openMainWindow()
+            },
+            onQuit: { [weak self] in
+                self?.onQuit()
             }
         )
         let hosting = NSHostingController(rootView: rootView)
