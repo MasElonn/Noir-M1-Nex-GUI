@@ -210,9 +210,9 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
         let scnView = InteractiveSCNView()
         scnView.allowsCameraControl = false
         scnView.autoenablesDefaultLighting = false
-        scnView.antialiasingMode = .multisampling4X
+        scnView.antialiasingMode = .multisampling2X
         scnView.backgroundColor = .clear
-        scnView.preferredFramesPerSecond = 60
+        scnView.isPlaying = false
 
         let scene = SCNScene()
         scnView.scene = scene
@@ -595,8 +595,11 @@ final class InteractiveSCNView: SCNView {
             }
         }
 
-        if preferredFramesPerSecond != targetFPS {
-            preferredFramesPerSecond = targetFPS
+        if !shouldPlay {
+            orbit.lastStepTime = nil
+        }
+        if isPlaying {
+            isPlaying = false
         }
 
         displayLink?.preferredFrameRateRange = CAFrameRateRange(
@@ -605,13 +608,6 @@ final class InteractiveSCNView: SCNView {
             preferred: Float(targetFPS)
         )
         displayLink?.isPaused = !shouldPlay
-
-        if isPlaying != shouldPlay {
-            if !shouldPlay {
-                orbit.lastStepTime = nil
-            }
-            isPlaying = shouldPlay
-        }
 
         if let wakeDelay {
             let clamped = max(0.02, wakeDelay)

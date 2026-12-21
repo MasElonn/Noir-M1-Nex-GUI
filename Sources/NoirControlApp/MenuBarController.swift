@@ -5,7 +5,7 @@ import NoirCore
 
 @MainActor
 @Observable
-final class MenuBarController: NSObject, NSWindowDelegate {
+final class MenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private(set) var isMainWindowVisible: Bool = true
 
     @ObservationIgnored private let store: DeviceStore
@@ -17,6 +17,8 @@ final class MenuBarController: NSObject, NSWindowDelegate {
     @ObservationIgnored private var isObservingStore = false
     @ObservationIgnored private var defaultsObserver: NSObjectProtocol?
     @ObservationIgnored private var windowKeyObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastButtonConnected: Bool?
+    @ObservationIgnored private var lastButtonTitle: String?
 
     private var appearanceMode: AppAppearanceMode {
         let raw = UserDefaults.standard.string(forKey: "noir.appearanceMode") ?? AppAppearanceMode.dark.rawValue
@@ -57,6 +59,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
 
         popover.behavior = .transient
         popover.animates = true
+        popover.delegate = self
         popover.appearance = appearanceMode.nsAppearance
 
         updateStatusItemButton()
@@ -73,7 +76,9 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.popover.appearance = self.appearanceMode.nsAppearance
+                if self.popover.isShown {
+                    self.popover.appearance = self.appearanceMode.nsAppearance
+                }
                 self.updateStatusItemButton()
             }
         }
@@ -139,6 +144,11 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         return true
     }
 
+    func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
+        hostingController = nil
+    }
+
     private func ensurePopoverContent() {
         guard hostingController == nil else { return }
         let rootView = MenuBarView(
@@ -190,20 +200,31 @@ final class MenuBarController: NSObject, NSWindowDelegate {
 
     private func updateStatusItemButton() {
         guard let button = statusItem?.button else { return }
-        button.image = store.connected ? NoirTheme.menuBarConnectedIcon : NoirTheme.menuBarOfflineIcon
-
-        if showStatusText && store.connected {
+        let isConnected = store.connected
+        let summaryTitle: String
+        if showStatusText && isConnected {
             let idx = Int(store.config.activeDpiStage)
             let activeDpi = (idx >= 0 && idx < store.config.dpiStages.count) ? store.config.dpiStages[idx].dpi : 800
-            let summary = store.status.isWired
+            summaryTitle = store.status.isWired
                 ? " \(activeDpi)"
                 : " \(activeDpi) · \(store.status.battery.level)%"
-            button.title = summary
-            button.imagePosition = .imageLeading
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         } else {
-            button.title = ""
-            button.imagePosition = .imageOnly
+            summaryTitle = ""
+        }
+
+        if lastButtonConnected != isConnected {
+            lastButtonConnected = isConnected
+            button.image = isConnected ? NoirTheme.menuBarConnectedIcon : NoirTheme.menuBarOfflineIcon
+        }
+        if lastButtonTitle != summaryTitle {
+            lastButtonTitle = summaryTitle
+            button.title = summaryTitle
+            if summaryTitle.isEmpty {
+                button.imagePosition = .imageOnly
+            } else {
+                button.imagePosition = .imageLeading
+                button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            }
         }
     }
 }
@@ -221,10 +242,21 @@ extension AppAppearanceMode {
 struct MainWindowAccessor: NSViewRepresentable {
     let onWindowAvailable: (NSWindow) -> Void
 
+    @MainActor
+    final class Coordinator {
+        weak var lastWindow: NSWindow?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        let coordinator = context.coordinator
         DispatchQueue.main.async {
-            if let window = view.window {
+            if let window = view.window, coordinator.lastWindow !== window {
+                coordinator.lastWindow = window
                 onWindowAvailable(window)
             }
         }
@@ -232,8 +264,13 @@ struct MainWindowAccessor: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        if let window = nsView.window, context.coordinator.lastWindow === window {
+            return
+        }
+        let coordinator = context.coordinator
         DispatchQueue.main.async {
-            if let window = nsView.window {
+            if let window = nsView.window, coordinator.lastWindow !== window {
+                coordinator.lastWindow = window
                 onWindowAvailable(window)
             }
         }

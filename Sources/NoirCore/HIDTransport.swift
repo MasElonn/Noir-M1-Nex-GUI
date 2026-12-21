@@ -103,6 +103,7 @@ public final class HIDReportBuffer: @unchecked Sendable {
         let id: UUID
         let matchingCommand: UInt8?
         let continuation: CheckedContinuation<[UInt8], Error>
+        var timeoutTask: Task<Void, Never>?
     }
 
     private let lock = NSLock()
@@ -130,7 +131,9 @@ public final class HIDReportBuffer: @unchecked Sendable {
         guard reportID == NoirProtocol.reportID, bytes.count >= NoirProtocol.packetLength else {
             return
         }
-        let packet = Array(bytes.prefix(NoirProtocol.packetLength))
+        let packet = bytes.count == NoirProtocol.packetLength
+            ? bytes
+            : Array(bytes.prefix(NoirProtocol.packetLength))
 
         let matchedWaiter: Waiter? = lock.withLock {
             if let waiterIdx = waiters.firstIndex(where: { $0.matchingCommand == nil || $0.matchingCommand == packet[1] }) {
@@ -140,6 +143,7 @@ public final class HIDReportBuffer: @unchecked Sendable {
         }
 
         if let matchedWaiter {
+            matchedWaiter.timeoutTask?.cancel()
             matchedWaiter.continuation.resume(returning: packet)
             return
         }
@@ -179,17 +183,22 @@ public final class HIDReportBuffer: @unchecked Sendable {
                     if let ringIdx = ring.firstIndex(where: { matchingCommand == nil || ($0.count >= 2 && $0[1] == matchingCommand) }) {
                         return ring.remove(at: ringIdx)
                     }
-                    waiters.append(Waiter(id: waiterID, matchingCommand: matchingCommand, continuation: continuation))
+                    let timeoutTask = Task.detached { [weak self] in
+                        try? await Task.sleep(for: timeout)
+                        guard !Task.isCancelled else { return }
+                        self?.timeoutWaiter(id: waiterID, error: NoirError.timeout)
+                    }
+                    waiters.append(Waiter(
+                        id: waiterID,
+                        matchingCommand: matchingCommand,
+                        continuation: continuation,
+                        timeoutTask: timeoutTask
+                    ))
                     return nil
                 }
                 if let buffered {
                     continuation.resume(returning: buffered)
                     return
-                }
-
-                Task.detached { [weak self] in
-                    try? await Task.sleep(for: timeout)
-                    self?.timeoutWaiter(id: waiterID, error: NoirError.timeout)
                 }
             }
         } onCancel: {
@@ -204,6 +213,7 @@ public final class HIDReportBuffer: @unchecked Sendable {
             }
             return waiters.remove(at: idx)
         }
+        waiter?.timeoutTask?.cancel()
         waiter?.continuation.resume(throwing: error)
     }
 
@@ -215,6 +225,7 @@ public final class HIDReportBuffer: @unchecked Sendable {
             return copy
         }
         for waiter in pending {
+            waiter.timeoutTask?.cancel()
             waiter.continuation.resume(throwing: error)
         }
     }
@@ -524,12 +535,18 @@ public final class IOKitHIDTransport: HIDTransport, @unchecked Sendable {
 
     private func handleInputReport(reportID: UInt32, report: UnsafeMutablePointer<UInt8>, length: CFIndex) {
         guard reportID == UInt32(NoirProtocol.reportID) else { return }
-        let raw = Array(UnsafeBufferPointer(start: report, count: Int(length)))
-        let normalized: [UInt8]
-        if raw.count >= NoirProtocol.packetLength && raw[0] == NoirProtocol.reportID {
-            normalized = Array(raw.prefix(NoirProtocol.packetLength))
-        } else if raw.count >= NoirProtocol.packetLength - 1 {
-            normalized = [NoirProtocol.reportID] + Array(raw.prefix(NoirProtocol.packetLength - 1))
+        let count = Int(length)
+        let buf = UnsafeBufferPointer(start: report, count: count)
+        var normalized = [UInt8](repeating: 0, count: NoirProtocol.packetLength)
+        if count >= NoirProtocol.packetLength && buf[0] == NoirProtocol.reportID {
+            for i in 0..<NoirProtocol.packetLength {
+                normalized[i] = buf[i]
+            }
+        } else if count >= NoirProtocol.packetLength - 1 {
+            normalized[0] = NoirProtocol.reportID
+            for i in 0..<(NoirProtocol.packetLength - 1) {
+                normalized[i + 1] = buf[i]
+            }
         } else {
             return
         }
