@@ -1,6 +1,7 @@
 import SwiftUI
 import SceneKit
 import AppKit
+import simd
 import NoirCore
 
 private struct MainWindowVisibleKey: EnvironmentKey {
@@ -348,8 +349,19 @@ private struct MouseSCNRepresentable: NSViewRepresentable {
     }
 }
 
-private final class OrbitState: @unchecked Sendable {
-    private let lock = NSLock()
+private struct PresetTransition {
+    let startTime: TimeInterval
+    let duration: TimeInterval
+    let startYaw: Float
+    let yawDelta: Float
+    let startPitch: Float
+    let targetPitch: Float
+    let startDistance: Float
+    let targetDistance: Float
+}
+
+@MainActor
+private final class OrbitState {
     weak var cameraNode: SCNNode?
 
     let minDistance: Float = 0.145
@@ -368,44 +380,54 @@ private final class OrbitState: @unchecked Sendable {
     var pitch: Float = 0.52
     var distance: Float = 0.195
     var activePreset: CameraPreset = .perspective
+    var presetTransition: PresetTransition?
     var isDragging: Bool = false
     var isHovering: Bool = false
     var hasSelection: Bool = false
     var idleSpinEnabled: Bool = true
     var lastInteractionTime: TimeInterval = CACurrentMediaTime()
-    var lastRenderTime: TimeInterval?
-
-    func withLock<T>(_ body: (OrbitState) -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body(self)
-    }
+    var lastStepTime: TimeInterval?
 
     func clamp(_ value: Float, min minVal: Float, max maxVal: Float) -> Float {
         Swift.max(minVal, Swift.min(maxVal, value))
     }
 
-    func cameraPositionLocked() -> SCNVector3 {
-        let d = CGFloat(clamp(distance, min: minDistance, max: maxDistance))
-        let p = CGFloat(clamp(pitch, min: minPitch, max: maxPitch))
-        let y = CGFloat(yaw)
-        return SCNVector3(
+    func normalizeAngle(_ angle: Float) -> Float {
+        var wrapped = angle.truncatingRemainder(dividingBy: 2.0 * .pi)
+        if wrapped > .pi { wrapped -= 2.0 * .pi }
+        if wrapped < -.pi { wrapped += 2.0 * .pi }
+        return wrapped
+    }
+
+    func shortestAngleDelta(from start: Float, to target: Float) -> Float {
+        normalizeAngle(target - start)
+    }
+
+    func cameraTransform() -> (SIMD3<Float>, simd_quatf) {
+        let d = clamp(distance, min: minDistance, max: maxDistance)
+        let p = clamp(pitch, min: minPitch, max: maxPitch)
+        let y = normalizeAngle(yaw)
+        let pos = SIMD3<Float>(
             d * cos(p) * sin(y),
             d * sin(p),
             d * cos(p) * cos(y)
         )
+        let orient = simd_quatf(angle: y, axis: SIMD3<Float>(0, 1, 0))
+            * simd_quatf(angle: -p, axis: SIMD3<Float>(1, 0, 0))
+        return (pos, orient)
     }
 }
 
-final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
+final class InteractiveSCNView: SCNView {
     var onHoverPart: ((Mouse3DPart?) -> Void)?
     var onSelectPart: ((Mouse3DPart) -> Void)?
     var onVisibilityChange: ((Bool) -> Void)?
 
     private let orbit = OrbitState()
     private var downPoint: NSPoint?
+    private var lastDragPoint: NSPoint?
     private var trackingAreaRef: NSTrackingArea?
-    private var presetAnimationEndTime: TimeInterval = 0
+    private var displayLink: CADisplayLink?
     private var playbackWakeTask: Task<Void, Never>?
     private var windowObservers: [NSObjectProtocol] = []
     private var appObservers: [NSObjectProtocol] = []
@@ -417,27 +439,37 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
 
     override init(frame frameRect: NSRect, options: [String: Any]? = nil) {
         super.init(frame: frameRect, options: options)
-        delegate = self
         installAppObservers()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        delegate = self
         installAppObservers()
     }
 
     func teardown() {
         playbackWakeTask?.cancel()
         playbackWakeTask = nil
+        displayLink?.invalidate()
+        displayLink = nil
         removeWindowObservers()
         for token in appObservers {
             NotificationCenter.default.removeObserver(token)
         }
         appObservers.removeAll()
         isPlaying = false
-        delegate = nil
         scene = nil
+    }
+
+    private func clearTransientPointerState() {
+        downPoint = nil
+        lastDragPoint = nil
+        let hadHover = orbit.isHovering
+        orbit.isDragging = false
+        orbit.isHovering = false
+        if hadHover {
+            onHoverPart?(nil)
+        }
     }
 
     private func installAppObservers() {
@@ -447,9 +479,15 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
                 self?.updatePlaybackState()
             }
         }
-        appObservers.append(center.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main, using: handleVisibility))
+        let handleResign: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.clearTransientPointerState()
+                self?.updatePlaybackState()
+            }
+        }
+        appObservers.append(center.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main, using: handleResign))
         appObservers.append(center.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main, using: handleVisibility))
-        appObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: NSApp, queue: .main, using: handleVisibility))
+        appObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: NSApp, queue: .main, using: handleResign))
         appObservers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main, using: handleVisibility))
     }
 
@@ -463,6 +501,9 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         removeWindowObservers()
+        displayLink?.invalidate()
+        displayLink = nil
+
         if let win = window {
             let center = NotificationCenter.default
             let handleVisibility: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -470,10 +511,22 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
                     self?.updatePlaybackState()
                 }
             }
+            let handleResign: @Sendable (Notification) -> Void = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.clearTransientPointerState()
+                    self?.updatePlaybackState()
+                }
+            }
             windowObservers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: win, queue: .main, using: handleVisibility))
             windowObservers.append(center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: win, queue: .main, using: handleVisibility))
             windowObservers.append(center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: win, queue: .main, using: handleVisibility))
-            windowObservers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main, using: handleVisibility))
+            windowObservers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: win, queue: .main, using: handleResign))
+            windowObservers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main, using: handleResign))
+
+            let link = displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+            link.isPaused = true
+            link.add(to: .main, forMode: .common)
+            displayLink = link
         }
         updatePlaybackState()
     }
@@ -500,45 +553,62 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
         }
 
         guard visible else {
+            displayLink?.isPaused = true
             if isPlaying {
                 isPlaying = false
             }
-            orbit.withLock { $0.lastRenderTime = nil }
+            orbit.lastStepTime = nil
             return
         }
 
         let now = CACurrentMediaTime()
-        let (shouldPlay, targetFPS, wakeDelay): (Bool, Int, TimeInterval?) = orbit.withLock { state in
-            let presetAnimating = now < presetAnimationEndTime
-            let canIdleSpin = state.idleSpinEnabled &&
-                state.activePreset == .perspective &&
-                !state.hasSelection &&
-                !state.isHovering &&
-                !state.isDragging
+        let shouldPlay: Bool
+        let targetFPS: Int
+        let wakeDelay: TimeInterval?
 
-            if presetAnimating {
-                let remaining = presetAnimationEndTime - now
-                return (true, 60, canIdleSpin ? remaining : remaining + 0.02)
-            }
+        if orbit.presetTransition != nil {
+            shouldPlay = true
+            targetFPS = 60
+            wakeDelay = nil
+        } else {
+            let canIdleSpin = orbit.idleSpinEnabled &&
+                orbit.activePreset == .perspective &&
+                !orbit.hasSelection &&
+                !orbit.isHovering &&
+                !orbit.isDragging
 
             if canIdleSpin {
-                let elapsed = now - state.lastInteractionTime
-                if elapsed >= state.idleDelay {
-                    return (true, 30, nil)
+                let elapsed = now - orbit.lastInteractionTime
+                if elapsed >= orbit.idleDelay {
+                    shouldPlay = true
+                    targetFPS = 30
+                    wakeDelay = nil
+                } else {
+                    shouldPlay = false
+                    targetFPS = 60
+                    wakeDelay = orbit.idleDelay - elapsed
                 }
-                return (false, 60, state.idleDelay - elapsed)
+            } else {
+                shouldPlay = false
+                targetFPS = 60
+                wakeDelay = nil
             }
-
-            return (false, 60, nil)
         }
 
         if preferredFramesPerSecond != targetFPS {
             preferredFramesPerSecond = targetFPS
         }
 
+        displayLink?.preferredFrameRateRange = CAFrameRateRange(
+            minimum: Float(targetFPS),
+            maximum: Float(targetFPS),
+            preferred: Float(targetFPS)
+        )
+        displayLink?.isPaused = !shouldPlay
+
         if isPlaying != shouldPlay {
             if !shouldPlay {
-                orbit.withLock { $0.lastRenderTime = nil }
+                orbit.lastStepTime = nil
             }
             isPlaying = shouldPlay
         }
@@ -554,29 +624,19 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
     }
 
     func setCameraNode(_ node: SCNNode) {
-        orbit.withLock { $0.cameraNode = node }
+        orbit.cameraNode = node
     }
 
     func setIdleSpinEnabled(_ enabled: Bool) {
-        let changed = orbit.withLock { state -> Bool in
-            guard state.idleSpinEnabled != enabled else { return false }
-            state.idleSpinEnabled = enabled
-            return true
-        }
-        if changed {
-            updatePlaybackState()
-        }
+        guard orbit.idleSpinEnabled != enabled else { return }
+        orbit.idleSpinEnabled = enabled
+        updatePlaybackState()
     }
 
     func setHasSelection(_ hasSelection: Bool) {
-        let changed = orbit.withLock { state -> Bool in
-            guard state.hasSelection != hasSelection else { return false }
-            state.hasSelection = hasSelection
-            return true
-        }
-        if changed {
-            updatePlaybackState()
-        }
+        guard orbit.hasSelection != hasSelection else { return }
+        orbit.hasSelection = hasSelection
+        updatePlaybackState()
     }
 
     override func updateTrackingAreas() {
@@ -596,82 +656,98 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
 
     func setPreset(_ preset: CameraPreset, animated: Bool) {
         let now = CACurrentMediaTime()
-        let (cam, pos) = orbit.withLock { state -> (SCNNode?, SCNVector3) in
-            let target: (Float, Float, Float) = switch preset {
-            case .perspective: (-2.42, 0.52, 0.195)
-            case .top: (0.0, 1.46, 0.195)
-            case .front: (-Float.pi, 0.32, 0.185)
-            case .side: (-Float.pi / 2.0, 0.11, 0.19)
-            case .rear: (0.39, 0.50, 0.185)
-            }
-            state.activePreset = preset
-            state.homeYaw = target.0
-            state.homePitch = target.1
-            state.homeDistance = target.2
-            state.yaw = target.0
-            state.pitch = target.1
-            state.distance = target.2
-            state.lastInteractionTime = now
-            return (state.cameraNode, state.cameraPositionLocked())
+        let target: (Float, Float, Float) = switch preset {
+        case .perspective: (-2.42, 0.52, 0.195)
+        case .top: (0.0, 1.46, 0.195)
+        case .front: (-Float.pi, 0.32, 0.185)
+        case .side: (-Float.pi / 2.0, 0.11, 0.19)
+        case .rear: (0.39, 0.50, 0.185)
         }
+        let targetYaw = orbit.normalizeAngle(target.0)
+        let targetPitch = orbit.clamp(target.1, min: orbit.minPitch, max: orbit.maxPitch)
+        let targetDistance = orbit.clamp(target.2, min: orbit.minDistance, max: orbit.maxDistance)
+
+        orbit.activePreset = preset
+        orbit.homeYaw = targetYaw
+        orbit.homePitch = targetPitch
+        orbit.homeDistance = targetDistance
+        orbit.lastInteractionTime = now
+
         if animated {
-            presetAnimationEndTime = now + 0.34
+            orbit.presetTransition = PresetTransition(
+                startTime: now,
+                duration: 0.28,
+                startYaw: orbit.yaw,
+                yawDelta: orbit.shortestAngleDelta(from: orbit.yaw, to: targetYaw),
+                startPitch: orbit.pitch,
+                targetPitch: targetPitch,
+                startDistance: orbit.distance,
+                targetDistance: targetDistance
+            )
+            orbit.lastStepTime = now
+        } else {
+            orbit.presetTransition = nil
+            orbit.yaw = targetYaw
+            orbit.pitch = targetPitch
+            orbit.distance = targetDistance
+            applyCamera()
         }
-        applyCameraTransform(cam: cam, pos: pos, animated: animated)
         updatePlaybackState()
     }
 
-    nonisolated func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
+    @objc private func handleDisplayLink(_ sender: CADisplayLink) {
         let now = CACurrentMediaTime()
-        let update: (SCNNode, SCNVector3)? = orbit.withLock { state in
-            defer { state.lastRenderTime = time }
-            guard state.idleSpinEnabled,
-                  state.activePreset == .perspective,
-                  !state.isDragging,
-                  !state.isHovering,
-                  !state.hasSelection,
-                  (now - state.lastInteractionTime) >= state.idleDelay,
-                  let prev = state.lastRenderTime,
-                  let cam = state.cameraNode
-            else { return nil }
+        let prev = orbit.lastStepTime
+        orbit.lastStepTime = now
 
-            let dt = Float(min(0.1, max(0.0, time - prev)))
-            let alpha = 1.0 - exp(-state.idleReturnRate * dt)
-            let dp = state.homePitch - state.pitch
-            let dd = state.homeDistance - state.distance
-            state.pitch = abs(dp) < 0.001
-                ? state.homePitch
-                : state.clamp(state.pitch + dp * alpha, min: state.minPitch, max: state.maxPitch)
-            state.distance = abs(dd) < 0.0005
-                ? state.homeDistance
-                : state.clamp(state.distance + dd * alpha, min: state.minDistance, max: state.maxDistance)
-            state.yaw += dt * state.idleSpinSpeed
-            return (cam, state.cameraPositionLocked())
+        if let tr = orbit.presetTransition {
+            let progress = Float(min(1.0, max(0.0, (now - tr.startTime) / tr.duration)))
+            let eased = progress * progress * (3.0 - 2.0 * progress)
+            orbit.yaw = orbit.normalizeAngle(tr.startYaw + tr.yawDelta * eased)
+            orbit.pitch = tr.startPitch + (tr.targetPitch - tr.startPitch) * eased
+            orbit.distance = tr.startDistance + (tr.targetDistance - tr.startDistance) * eased
+            applyCamera()
+            if progress >= 1.0 {
+                orbit.presetTransition = nil
+                orbit.lastInteractionTime = now
+                updatePlaybackState()
+            }
+            return
         }
 
-        if let (cam, pos) = update {
-            SCNTransaction.begin()
-            SCNTransaction.disableActions = true
-            cam.position = pos
-            cam.look(at: SCNVector3(0, 0, 0))
-            SCNTransaction.commit()
-        }
+        guard orbit.idleSpinEnabled,
+              orbit.activePreset == .perspective,
+              !orbit.isDragging,
+              !orbit.isHovering,
+              !orbit.hasSelection,
+              (now - orbit.lastInteractionTime) >= orbit.idleDelay,
+              let prev
+        else { return }
+
+        let dt = Float(min(0.1, max(0.0, now - prev)))
+        let alpha = 1.0 - exp(-orbit.idleReturnRate * dt)
+        let dp = orbit.homePitch - orbit.pitch
+        let dd = orbit.homeDistance - orbit.distance
+        orbit.pitch = abs(dp) < 0.001
+            ? orbit.homePitch
+            : orbit.clamp(orbit.pitch + dp * alpha, min: orbit.minPitch, max: orbit.maxPitch)
+        orbit.distance = abs(dd) < 0.0005
+            ? orbit.homeDistance
+            : orbit.clamp(orbit.distance + dd * alpha, min: orbit.minDistance, max: orbit.maxDistance)
+        orbit.yaw = orbit.normalizeAngle(orbit.yaw + dt * orbit.idleSpinSpeed)
+        applyCamera()
     }
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        orbit.withLock { $0.isHovering = true }
+        orbit.isHovering = true
         updatePlaybackState()
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        let wasHovering = orbit.withLock { state -> Bool in
-            let prev = state.isHovering
-            state.isHovering = true
-            return prev
-        }
-        if !wasHovering {
+        if !orbit.isHovering {
+            orbit.isHovering = true
             updatePlaybackState()
         }
         let loc = convert(event.locationInWindow, from: nil)
@@ -680,45 +756,47 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        let now = CACurrentMediaTime()
-        orbit.withLock { state in
-            state.isHovering = false
-            state.lastInteractionTime = now
-        }
+        orbit.isHovering = false
+        orbit.lastInteractionTime = CACurrentMediaTime()
         onHoverPart?(nil)
         updatePlaybackState()
     }
 
     override func mouseDown(with event: NSEvent) {
-        downPoint = convert(event.locationInWindow, from: nil)
-        let now = CACurrentMediaTime()
-        orbit.withLock { state in
-            state.isDragging = true
-            state.lastInteractionTime = now
-        }
+        let point = convert(event.locationInWindow, from: nil)
+        downPoint = point
+        lastDragPoint = point
+        orbit.presetTransition = nil
+        orbit.isDragging = true
+        orbit.lastInteractionTime = CACurrentMediaTime()
         updatePlaybackState()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        let now = CACurrentMediaTime()
-        let (cam, pos) = orbit.withLock { state -> (SCNNode?, SCNVector3?) in
-            guard state.isDragging else { return (nil, nil) }
-            state.yaw -= Float(event.deltaX) * 0.01
-            state.pitch = state.clamp(state.pitch + Float(event.deltaY) * 0.01, min: state.minPitch, max: state.maxPitch)
-            state.lastInteractionTime = now
-            return (state.cameraNode, state.cameraPositionLocked())
+        guard orbit.isDragging else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let dx: Float
+        let dy: Float
+        if let prev = lastDragPoint {
+            dx = max(-80.0, min(80.0, Float(point.x - prev.x)))
+            dy = max(-80.0, min(80.0, Float(point.y - prev.y)))
+        } else {
+            dx = max(-80.0, min(80.0, Float(event.deltaX)))
+            dy = max(-80.0, min(80.0, -Float(event.deltaY)))
         }
-        if let pos {
-            applyCameraTransform(cam: cam, pos: pos, animated: false)
-        }
+        lastDragPoint = point
+
+        orbit.presetTransition = nil
+        orbit.yaw = orbit.normalizeAngle(orbit.yaw - dx * 0.01)
+        orbit.pitch = orbit.clamp(orbit.pitch - dy * 0.01, min: orbit.minPitch, max: orbit.maxPitch)
+        orbit.lastInteractionTime = CACurrentMediaTime()
+        applyCamera()
     }
 
     override func mouseUp(with event: NSEvent) {
-        let now = CACurrentMediaTime()
-        orbit.withLock { state in
-            state.isDragging = false
-            state.lastInteractionTime = now
-        }
+        lastDragPoint = nil
+        orbit.isDragging = false
+        orbit.lastInteractionTime = CACurrentMediaTime()
         let upPoint = convert(event.locationInWindow, from: nil)
         updatePlaybackState()
         guard let down = downPoint else { return }
@@ -737,55 +815,39 @@ final class InteractiveSCNView: SCNView, SCNSceneRendererDelegate {
             return
         }
         let scale: Float = event.hasPreciseScrollingDeltas ? 0.0006 : 0.008
-        let now = CACurrentMediaTime()
-        let result = orbit.withLock { state -> (SCNNode?, SCNVector3)? in
-            let next = state.clamp(state.distance + dy * scale, min: state.minDistance, max: state.maxDistance)
-            guard next != state.distance else { return nil }
-            state.distance = next
-            state.lastInteractionTime = now
-            return (state.cameraNode, state.cameraPositionLocked())
-        }
-
-        if let (cam, pos) = result {
-            applyCameraTransform(cam: cam, pos: pos, animated: false)
-            updatePlaybackState()
-        } else {
+        let next = orbit.clamp(orbit.distance + dy * scale, min: orbit.minDistance, max: orbit.maxDistance)
+        guard next != orbit.distance else {
             nextResponder?.scrollWheel(with: event)
+            return
         }
+        orbit.presetTransition = nil
+        orbit.distance = next
+        orbit.lastInteractionTime = CACurrentMediaTime()
+        applyCamera()
+        updatePlaybackState()
     }
 
     override func magnify(with event: NSEvent) {
-        let now = CACurrentMediaTime()
-        let result = orbit.withLock { state -> (SCNNode?, SCNVector3)? in
-            let next = state.clamp(state.distance - Float(event.magnification) * 0.14, min: state.minDistance, max: state.maxDistance)
-            guard next != state.distance else { return nil }
-            state.distance = next
-            state.lastInteractionTime = now
-            return (state.cameraNode, state.cameraPositionLocked())
-        }
-        if let (cam, pos) = result {
-            applyCameraTransform(cam: cam, pos: pos, animated: false)
-            updatePlaybackState()
-        }
+        let next = orbit.clamp(orbit.distance - Float(event.magnification) * 0.14, min: orbit.minDistance, max: orbit.maxDistance)
+        guard next != orbit.distance else { return }
+        orbit.presetTransition = nil
+        orbit.distance = next
+        orbit.lastInteractionTime = CACurrentMediaTime()
+        applyCamera()
+        updatePlaybackState()
     }
 
-    private func applyCameraTransform(cam: SCNNode?, pos: SCNVector3, animated: Bool) {
-        guard let cam else { return }
-        let update = {
-            cam.position = pos
-            cam.look(at: SCNVector3(0, 0, 0))
-        }
-        if animated {
-            SCNTransaction.begin()
-            SCNTransaction.animationDuration = 0.28
-            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            update()
-            SCNTransaction.commit()
-        } else {
-            SCNTransaction.begin()
-            SCNTransaction.disableActions = true
-            update()
-            SCNTransaction.commit()
+    private func applyCamera() {
+        guard let cam = orbit.cameraNode else { return }
+        let (pos, orient) = orbit.cameraTransform()
+        cam.removeAllAnimations()
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        cam.simdPosition = pos
+        cam.simdOrientation = orient
+        SCNTransaction.commit()
+        if !isPlaying {
+            needsDisplay = true
         }
     }
 
